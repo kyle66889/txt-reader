@@ -204,6 +204,9 @@ class TtsService : Service() {
 
     private fun dropTts() { ttsToken++; tts?.shutdown(); tts = null; ttsReady = false }
 
+    /** 熄屏后保持 CPU 运行；每句续期，万一服务异常也会自动释放 */
+    private fun keepAwake() = wake.acquire(10 * 60_000L)
+
     private fun halt() {
         gen++
         tts?.stop()
@@ -220,6 +223,7 @@ class TtsService : Service() {
         if (!selectVoice(engine)) { pause(); Listening.fail(Listening.Error.NO_CHINESE); return }
         queued = sentence
         watch()
+        keepAwake()
         Silence.start()
         publish()
         if (text!!.sentences.isEmpty()) loadChapter(chapter + 1) else fill()
@@ -284,7 +288,7 @@ class TtsService : Service() {
 
         override fun onStart(id: String?) = on(id) {
             sentence = it
-            wake.acquire(10 * 60_000L)
+            keepAwake()
             publish()
             fill()
         }
@@ -306,6 +310,8 @@ class TtsService : Service() {
     }
 
     private fun finished(i: Int) {
+        // Handler 的计时在 CPU 休眠时会变慢，所以每句再按真实时间核对一次
+        if (Listening.timerExpired) { shutdown(); return }
         if (i >= text!!.sentences.size - 1) {
             if (Listening.stopAtChapterEnd) shutdown() else loadChapter(chapter + 1)
         } else {

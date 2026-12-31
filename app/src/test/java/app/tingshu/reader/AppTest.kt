@@ -91,6 +91,7 @@ class AppTest {
         for (a in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) v.dispatchTouchEvent(MotionEvent.obtain(t, t + 20, a, v.width * fx, v.height / 2f, 0))
         main.idleFor(500, TimeUnit.MILLISECONDS)
     }
+    private fun keepsScreenOn(a: Activity) = a.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0
     private val Activity.view get() = findViewById<ReaderView>(R.id.reader)
     private fun shown(a: Activity, id: Int) = a.findViewById<View>(id).visibility == View.VISIBLE
 
@@ -201,6 +202,7 @@ class AppTest {
         s.skip(-1); settle { Listening.chapter == 0 }; assertEquals(0, Listening.chapter)
         s.skip(1); s.skip(1); settle { Listening.chapter == 1 }; assertEquals(1, Listening.chapter)
         s.play(); assertTrue(Listening.playing)
+        assertFalse("听书时屏幕应能自动熄灭", keepsScreenOn(a))
 
         val chips = a.findViewById<LinearLayout>(R.id.timers)
         fun chip(label: String) = (0 until chips.childCount).map { chips.getChildAt(it) as TextView }.first { it.text == label }
@@ -214,6 +216,9 @@ class AppTest {
         Listening.setTimer(15); main.idleFor(16, TimeUnit.MINUTES)
         assertFalse("到点应停止", Listening.active); assertEquals(0L, Listening.timerAt)
         assertTrue(shadowOf(s).isStoppedBySelf)
+        assertFalse("听完后屏幕应能自动熄灭", keepsScreenOn(a))
+        a.onUserInteraction(); assertTrue(keepsScreenOn(a))
+        main.idleFor(11, TimeUnit.MINUTES); assertFalse(keepsScreenOn(a))
     }
 
     @Test fun stopsAtChapterEnd() {

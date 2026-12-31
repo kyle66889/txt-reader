@@ -1,4 +1,4 @@
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <color name="bg">#16171A</color>
     <color name="ink">#D5D3CF</color>
     <color name="dim">#83807A</color>
@@ -7,6 +7,8 @@
     <style name="App" parent="android:Theme.Material.NoActionBar">
         <item name="android:colorAccent">#E0776F</item>
         <item name="android:windowBackground">@color/bg</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">false</item>
         <item name="android:alertDialogTheme">@style/Dialogs</item>
     </style>
 </resources>

@@ -1,24 +1,35 @@
-# TXT听书
+# TXT Tingshu (TXT听书)
 
-简洁的安卓 TXT 小说阅读器，重点是用手机自带的文字转语音（Android TTS）听书。没有书源、账号、广告，也不申请联网权限。
+A minimal Android reader for Chinese TXT novels, built around listening with the phone's own text-to-speech engine. No online book sources, no account, no ads, and no internet permission.
 
-## 功能
+## Download
 
-- **导入**：从手机里选 TXT（可多选），或扫描整个文件夹；也能在文件管理器里直接用本应用打开。自动识别 UTF-8、GB18030/GBK、Big5、UTF-16 编码。
-- **自动分章**：识别“第X章 / 回 / 节 / 卷”、序章、楔子、番外、`Chapter N`、“1、标题”等；没有章节的书按长度切分。
-- **阅读**：点左右两侧或滑动翻页（覆盖 / 平移 / 无动画），音量键翻页；字号、行距、边距、5 种背景、夜间模式；可导入 TTF / OTF 字体。
-- **听书**：调用系统 TTS，逐句高亮、自动翻页、跨章连读，锁屏和后台继续读，支持通知栏和耳机按键。可选引擎和声音，调语速和音调。
-- **定时关闭**：15 / 30 / 60 / 90 分钟、自定义分钟数，或读完本章停止。
+**[Download the APK (v1.0)](https://github.com/kyle66889/txt-reader/releases/download/v1.0/txt-tingshu-1.0.apk)** · [All releases](https://github.com/kyle66889/txt-reader/releases)
 
-## 用法
+Requires Android 8.0 or later. The first time you install it, Android asks you to allow your browser or file manager to install unknown apps.
 
-点屏幕中间呼出菜单 → **听书**，从当前页开始读；长按某一句，从那一句开始读。
+## Features
 
-没有声音或读不了中文时：系统设置里搜索“文字转语音”，选择引擎并下载中文语音包。
+- **Import**: pick one or more TXT files, scan a whole folder, or open a TXT from your file manager. UTF-8, GB18030/GBK, Big5 and UTF-16 are detected automatically.
+- **Automatic chapters**: recognises headings such as 第X章 / 回 / 节 / 卷, 序章, 楔子, 番外, `Chapter N` and numbered titles. Books without headings are split by length.
+- **Reading**: turn pages by tapping the sides, swiping, or using the volume keys (cover, slide or no animation). Adjust font size, line spacing and margins, choose from 5 backgrounds plus night mode, and import your own TTF/OTF fonts.
+- **Listening**: reads aloud with any installed Android TTS engine, highlights the current sentence, and turns pages and chapters by itself. It keeps going in the background with the screen off, and works with notification and headset controls. Engine, voice, speed and pitch are adjustable.
+- **Sleep timer**: 15, 30, 60 or 90 minutes, a custom time, or the end of the chapter. It works with the screen off.
 
-## 编译
+The app's interface is in Chinese.
 
-需要 JDK 17+ 和 Android SDK 36。支持 Android 8.0 及以上。
+## Usage
+
+1. Tap the middle of the page to open the menu, then tap **听书** (Listen) to start from the current page. Long-press a sentence to start from there.
+2. To fall asleep listening, choose a time under **定时关闭** (Sleep timer) and turn the screen off.
+
+If there is no sound, or Chinese is not read, search for "Text-to-speech" in the system settings, choose an engine and install its Chinese voice data. A downloaded voice is more reliable overnight than an online one.
+
+If the phone stops reading in the background, set the app's battery usage to **Unrestricted** in the system settings. Some manufacturers close background apps aggressively.
+
+## Build
+
+Needs JDK 17+ and Android SDK 36.
 
 ```bash
 ./gradlew :app:assembleRelease
@@ -28,13 +39,13 @@
 ./gradlew :app:testDebugUnitTest
 ```
 
-正式签名：在根目录放 `keystore.properties`（`storeFile`、`storePassword`、`keyAlias`、`keyPassword`），没有时使用调试签名。签名文件不要提交到仓库。
+To sign releases with your own key, create `keystore.properties` in the project root with `storeFile`, `storePassword`, `keyAlias` and `keyPassword`. Without it, the debug key is used. Do not commit the key or this file.
 
-## 代码结构
+## Code layout
 
-| 目录 | 内容 |
+| Directory | Contents |
 |---|---|
-| `core/` | 编码识别、分章、段落整理、断句（不依赖 Android） |
-| `data/` | 书架存储、阅读进度、设置 |
-| `tts/` | 朗读前台服务和状态 |
-| `ui/` | 书架、阅读界面、分页和翻页 |
+| `core/` | Encoding detection, chapter splitting, paragraph formatting, sentence splitting (no Android dependency) |
+| `data/` | Bookshelf storage, reading progress, settings |
+| `tts/` | Foreground read-aloud service and its state |
+| `ui/` | Bookshelf, reader, pagination and page turning |

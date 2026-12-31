@@ -31,6 +31,7 @@ object Listening {
         private set
 
     val active get() = bookId != null
+    val timerExpired get() = timerAt != 0L && SystemClock.elapsedRealtime() >= timerAt
     val timerLeft get() = if (timerAt == 0L) 0L else (timerAt - SystemClock.elapsedRealtime()).coerceAtLeast(0)
 
     interface Listener {

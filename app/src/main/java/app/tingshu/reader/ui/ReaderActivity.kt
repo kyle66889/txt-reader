@@ -47,7 +47,6 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
         if (b == null || b.chapters.isEmpty()) { toast("这本书打不开了，请重新导入"); finish(); return }
         book = b
         setContentView(R.layout.activity_reader)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         reader = findViewById(R.id.reader)
         reader.callback = this
         edgeToEdge {
@@ -67,6 +66,7 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
         setUpToc()
         applyTheme()
         show(Overlay.NONE)
+        keepScreenOn(true)
         Listening.add(this)
         onListeningChanged()
     }
@@ -119,7 +119,25 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
 
     private fun listenFromPage() = listenFrom(reader.chapter, reader.pageStart, reader.pageEnd)
 
+    /**
+     * 看书时保持亮屏，10 分钟没有操作则恢复自动熄屏。听书时始终允许熄屏，
+     * 定时结束后也不会重新点亮，睡着了屏幕不会亮一整夜。
+     */
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        keepScreenOn(!Listening.active)
+    }
+
+    private fun keepScreenOn(on: Boolean) {
+        main.removeCallbacks(allowSleep)
+        val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        if (on) { window.addFlags(flag); main.postDelayed(allowSleep, 10 * 60_000L) } else window.clearFlags(flag)
+    }
+
+    private val allowSleep = Runnable { keepScreenOn(false) }
+
     override fun onListeningChanged() {
+        if (Listening.active) keepScreenOn(false)
         if (listening) {
             reader.setSpeaking(Listening.chapter, Listening.start, Listening.end)
             if (follow && !reader.shows(Listening.chapter, Listening.word)) reader.goTo(Listening.chapter, Listening.word, false)

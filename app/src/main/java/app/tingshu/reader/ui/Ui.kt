@@ -34,7 +34,10 @@ fun Activity.edgeToEdge(onBars: (Bars) -> Unit) {
 fun Activity.setDarkBars(dark: Boolean) {
     if (Build.VERSION.SDK_INT >= 30) {
         val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-        window.insetsController?.setSystemBarsAppearance(if (dark) 0 else mask, mask)
+        // 窗口显示之前设置会被主题覆盖，所以等视图挂上之后再设一次
+        val apply = Runnable { window.insetsController?.setSystemBarsAppearance(if (dark) 0 else mask, mask) }
+        apply.run()
+        window.decorView.post(apply)
     } else @Suppress("DEPRECATION") {
         val base = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
         window.decorView.systemUiVisibility = if (dark) base else base or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
