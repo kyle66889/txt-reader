@@ -20,6 +20,8 @@ import app.tingshu.reader.core.TextDecoder
 import app.tingshu.reader.data.*
 import app.tingshu.reader.tts.Listening
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /** 书架 */
 class ShelfActivity : Activity(), Listening.Listener {
@@ -42,9 +44,12 @@ class ShelfActivity : Activity(), Listening.Listener {
         findViewById<GridView>(R.id.grid).apply {
             emptyView = this@ShelfActivity.findViewById(R.id.empty)
             adapter = this@ShelfActivity.adapter
-            setOnItemClickListener { _, _, i, _ -> startActivity(ReaderActivity.intent(this@ShelfActivity, books[i].id)) }
-            setOnItemLongClickListener { _, _, i, _ -> bookMenu(books[i]); true }
+            setOnItemClickListener { _, _, i, _ -> if (selected != null) toggle(books[i].id) else startActivity(ReaderActivity.intent(this@ShelfActivity, books[i].id)) }
+            setOnItemLongClickListener { _, _, i, _ -> if (selected != null) toggle(books[i].id) else bookMenu(books[i]); true }
         }
+        findViewById<View>(R.id.manage).setOnClickListener { select(if (selected == null) emptySet() else null) }
+        findViewById<View>(R.id.shelf_all).setOnClickListener { select(if (selected?.size == books.size) emptySet() else books.mapTo(HashSet()) { it.id }) }
+        findViewById<View>(R.id.delete_selected).setOnClickListener { books.filter { it.id in selected.orEmpty() }.let { if (it.isNotEmpty()) confirmDelete(it) } }
         findViewById<View>(R.id.player_open).setOnClickListener { Listening.bookId?.let { startActivity(ReaderActivity.intent(this, it)) } }
         findViewById<View>(R.id.player_toggle).setOnClickListener { Listening.toggle() }
         findViewById<View>(R.id.player_exit).setOnClickListener { Listening.stop() }
@@ -54,6 +59,31 @@ class ShelfActivity : Activity(), Listening.Listener {
     override fun onStart() { super.onStart(); Listening.add(this); onListeningChanged() }
     override fun onStop() { Listening.remove(this); super.onStop() }
 
+    /** 多选管理时选中的书；null 表示不在多选状态 */
+    private var selected: Set<String>? = null
+
+    private fun toggle(id: String) = selected.orEmpty().let { select(if (id in it) it - id else it + id) }
+
+    private fun select(ids: Set<String>?) { selected = ids; showSelection(); adapter.notifyDataSetChanged() }
+
+    private fun showSelection() {
+        val s = selected
+        fun show(id: Int, on: Boolean) { findViewById<View>(id).visibility = if (on) View.VISIBLE else View.GONE }
+        findViewById<TextView>(R.id.shelf_title).text = if (s == null) "书架" else "已选 ${s.size} 本"
+        findViewById<TextView>(R.id.manage).text = if (s == null) "管理" else "完成"
+        findViewById<TextView>(R.id.shelf_all).text = if (s != null && s.size == books.size) "全不选" else "全选"
+        show(R.id.manage, books.isNotEmpty()); show(R.id.add, s == null); show(R.id.shelf_all, s != null); show(R.id.delete_selected, s != null)
+        findViewById<TextView>(R.id.delete_selected).apply {
+            isEnabled = !s.isNullOrEmpty(); alpha = if (isEnabled) 1f else 0.4f
+            text = if (isEnabled) "删除 ${s!!.size} 本" else "删除"
+        }
+        onListeningChanged()
+    }
+
+    @Deprecated("Deprecated in Java")
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() { if (selected != null) select(null) else super.onBackPressed() }
+
     private var bottomInset = 0
     private var listeningBook: String? = null
     private var playerState: List<Any?>? = null
@@ -61,13 +91,13 @@ class ShelfActivity : Activity(), Listening.Listener {
     /** 底部悬浮播放条 */
     override fun onListeningChanged() {
         // 朗读时每个词都会回调一次，没有变化就不重复刷新
-        val state = listOf(Listening.bookId, Listening.playing, Listening.chapterTitle, bottomInset)
+        val state = listOf(Listening.bookId, Listening.playing, Listening.chapterTitle, bottomInset, selected != null)
         if (state == playerState) return
         playerState = state
         val dp = resources.displayMetrics.density
-        val on = Listening.active
-        findViewById<View>(R.id.player).apply {
-            visibility = if (on) View.VISIBLE else View.GONE
+        val on = Listening.active || selected != null
+        findViewById<View>(R.id.player).visibility = if (Listening.active && selected == null) View.VISIBLE else View.GONE
+        for (id in intArrayOf(R.id.player, R.id.delete_selected)) findViewById<View>(id).apply {
             val m = bottomInset + (14 * dp).toInt()
             (layoutParams as FrameLayout.LayoutParams).let { if (it.bottomMargin != m) { it.bottomMargin = m; requestLayout() } }
         }
@@ -91,7 +121,12 @@ class ShelfActivity : Activity(), Listening.Listener {
 
     override fun onResume() { super.onResume(); refresh() }
 
-    private fun refresh() { books = store.list(); adapter.notifyDataSetChanged() }
+    private fun refresh() {
+        books = store.list()
+        selected = selected?.let { s -> if (books.isEmpty()) null else books.mapNotNullTo(HashSet()) { b -> b.id.takeIf { it in s } } }
+        showSelection()
+        adapter.notifyDataSetChanged()
+    }
 
     private val adapter = object : BaseAdapter() {
         override fun getCount() = books.size
@@ -102,6 +137,7 @@ class ShelfActivity : Activity(), Listening.Listener {
             val b = books[i]
             view.findViewById<CoverView>(R.id.cover).title = b.title
             view.findViewById<TextView>(R.id.title).text = b.title
+            view.findViewById<CheckBox>(R.id.check).apply { visibility = if (selected != null) View.VISIBLE else View.GONE; isChecked = b.id in selected.orEmpty() }
             val p = store.progress(b.id)
             view.findViewById<TextView>(R.id.info).text = when {
                 Listening.bookId == b.id -> "正在听"
@@ -113,46 +149,59 @@ class ShelfActivity : Activity(), Listening.Listener {
     }
 
     private fun bookMenu(b: BookMeta) {
-        AlertDialog.Builder(this).setTitle(b.title).setItems(arrayOf("重命名", "从书架删除")) { _, w ->
-            if (w == 0) {
+        AlertDialog.Builder(this).setTitle(b.title).setItems(arrayOf("重命名", "删除", "多选")) { _, w ->
+            if (w == 2) select(setOf(b.id)) else if (w == 0) {
                 val edit = EditText(this).apply { setText(b.title); setSelection(b.title.length); isSingleLine = true }
                 val pad = (20 * resources.displayMetrics.density).toInt()
                 val box = FrameLayout(this).apply { setPadding(pad, pad / 2, pad, 0); addView(edit) }
                 AlertDialog.Builder(this).setTitle("重命名").setView(box).setNegativeButton("取消", null)
                     .setPositiveButton("确定") { _, _ -> edit.text.toString().trim().takeIf { it.isNotEmpty() }?.let { store.rename(b.id, it); refresh() } }.show()
             } else {
-                confirmDelete(b)
+                confirmDelete(listOf(b))
             }
         }.show()
     }
 
-    private fun confirmDelete(b: BookMeta) {
-        val known = store.source(b.id) != null
+    private fun confirmDelete(list: List<BookMeta>) {
+        val one = list.singleOrNull()
+        val unknown = list.count { store.source(it.id) == null }
         val also = CheckBox(this).apply { text = "同时删除手机里的原 TXT 文件（无法恢复）"; textSize = 15f }
         val pad = (20 * resources.displayMetrics.density).toInt()
-        val box = FrameLayout(this).apply { setPadding(pad, pad / 2, pad, 0); if (known) addView(also) }
-        AlertDialog.Builder(this).setTitle("删除《${b.title}》？")
-            .setMessage(if (known) "会从书架移除，阅读进度也一起删除。" else "会从书架移除，阅读进度也一起删除。\n\n这本书没有记录原文件的位置，原 TXT 会留在手机里。想连原文件一起删，请先重新导入一次。")
+        val box = FrameLayout(this).apply { setPadding(pad, pad / 2, pad, 0); if (unknown < list.size) addView(also) }
+        val note = when {
+            unknown == 0 -> ""
+            one != null -> "\n\n这本书没有记录原文件的位置，原 TXT 会留在手机里。想连原文件一起删，请先重新导入一次。"
+            else -> "\n\n其中 $unknown 本没有记录原文件的位置，它们的原 TXT 会留在手机里。想连原文件一起删，请先重新导入一次。"
+        }
+        AlertDialog.Builder(this).setTitle(if (one != null) "删除《${one.title}》？" else "删除选中的 ${list.size} 本书？")
+            .setMessage("会从书架移除，阅读进度也一起删除。$note")
             .setView(box).setNegativeButton("取消", null)
-            .setPositiveButton("删除") { _, _ ->
-                if (Listening.bookId == b.id) Listening.stop()
-                if (also.isChecked) deleteWithSource(b) else { store.delete(b.id); refresh(); toast("已从书架删除") }
-            }.show()
+            .setPositiveButton("删除") { _, _ -> delete(list, also.isChecked) }.show()
     }
 
-    private fun deleteWithSource(b: BookMeta) = io.execute {
-        val r = store.deleteSource(contentResolver, b.id)
-        // 原文件没删掉时保留这本书，用户可以重试或改为只从书架删除
-        val gone = r == BookStore.SourceDeletion.DELETED || r == BookStore.SourceDeletion.MISSING
-        if (gone) store.delete(b.id)
-        main.post {
-            if (isDestroyed) return@post
-            refresh()
-            when (r) {
-                BookStore.SourceDeletion.DELETED -> toast("书和原文件都已删除")
-                BookStore.SourceDeletion.MISSING -> toast("已从书架删除；原文件早已不在手机里")
-                BookStore.SourceDeletion.CHANGED -> alert("没有删除", "原位置的文件内容已经变了，和这本书不是同一个文件，为安全起见没有删除。可以只从书架删除。")
-                BookStore.SourceDeletion.DENIED -> alert("没有删除", "系统不允许删除这个原文件。可以重新导入一次再试，或在文件管理器里删除。")
+    private fun delete(list: List<BookMeta>, withSource: Boolean) {
+        if (list.any { it.id == Listening.bookId }) Listening.stop()
+        val busy = busy("正在删除…")
+        io.execute {
+            var files = 0
+            val kept = ArrayList<String>()
+            for (b in list) {
+                val r = if (withSource && store.source(b.id) != null) store.deleteSource(contentResolver, b.id) else null
+                // 原文件没删掉时保留这本书，用户可以重试或改为只从书架删除
+                when (r) {
+                    BookStore.SourceDeletion.CHANGED -> kept.add("《${b.title}》：原位置的文件内容已经变了，为安全起见没有删除")
+                    BookStore.SourceDeletion.DENIED -> kept.add("《${b.title}》：系统不允许删除原文件，可以重新导入一次再试")
+                    else -> { if (r == BookStore.SourceDeletion.DELETED) files++; store.delete(b.id) }
+                }
+            }
+            main.post {
+                if (isDestroyed) return@post
+                busy.dismiss()
+                if (kept.isEmpty()) selected = null
+                refresh()
+                val n = list.size - kept.size
+                if (kept.isNotEmpty()) alert(if (n == 0) "没有删除" else "删除了 $n 本，${kept.size} 本没有删除", kept.joinToString("\n") + "\n\n不勾选“同时删除原文件”，就可以只从书架删除。")
+                else toast(if (withSource) "已删除 $n 本，原文件删除了 $files 个" else "已从书架删除 $n 本")
             }
         }
     }
@@ -194,19 +243,22 @@ class ShelfActivity : Activity(), Listening.Listener {
     private fun scan(tree: Uri) {
         val busy = busy("正在扫描…")
         io.execute {
-            val found = runCatching { findTxt(tree) }.getOrDefault(emptyList())
-            val imported = store.importedSources()
+            val scan = runCatching { findTxt(tree) { t -> main.post { if (!isDestroyed) busy.setMessage(t) } } }.getOrDefault(Scan(emptyList(), 0))
             main.post {
                 if (isDestroyed) return@post
                 busy.dismiss()
-                if (found.isEmpty()) toast("这个文件夹里没有 TXT 文件") else choose(found, imported)
+                if (scan.files.isEmpty()) toast("这个文件夹里没有 TXT 文件") else choose(scan.files, scan.duplicates)
             }
         }
     }
 
-    private class Found(val name: String, val uri: Uri, val log: Boolean)
+    private class Found(val name: String, val uri: Uri, val size: Long, @Volatile var log: Boolean) {
+        @Volatile var id: String? = null
+        var imported = false
+    }
+    private class Scan(val files: List<Found>, val duplicates: Int)
 
-    private fun choose(all: List<Found>, imported: Set<String>) {
+    private fun choose(all: List<Found>, duplicates: Int) {
         val view = layoutInflater.inflate(R.layout.dialog_import, null)
         val list = view.findViewById<ListView>(R.id.list)
         val selectAll = view.findViewById<CheckBox>(R.id.select_all)
@@ -215,7 +267,7 @@ class ShelfActivity : Activity(), Listening.Listener {
         var showLogs = logCount == all.size
         var shown = emptyList<Found>()
         val picked = HashSet<Uri>()
-        fun isNew(f: Found) = f.uri.toString() !in imported
+        view.findViewById<TextView>(R.id.duplicates).apply { visibility = if (duplicates > 0) View.VISIBLE else View.GONE; text = "已合并 $duplicates 个内容重复的文件" }
         val dialog = AlertDialog.Builder(this).setTitle("导入 TXT").setView(view).setNegativeButton("取消", null)
             .setPositiveButton("导入") { _, _ -> import(all.filter { it.uri in picked }.map { it.uri }) }.show()
 
@@ -230,7 +282,7 @@ class ShelfActivity : Activity(), Listening.Listener {
             shown = all.filter { showLogs || !it.log }
             // 隐藏起来的日志不能还处于选中状态
             picked.retainAll(shown.mapTo(HashSet()) { it.uri })
-            list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_multiple_choice, shown.map { it.name + if (isNew(it)) "" else "（已导入）" })
+            list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_multiple_choice, shown.map { it.name + if (it.imported) "（已导入）" else "" })
             logs.visibility = if (logCount == 0) View.GONE else View.VISIBLE
             logs.text = if (showLogs) "列表里有 $logCount 个疑似日志 · 点这里隐藏" else "已排除 $logCount 个日志文件 · 点这里查看"
             update()
@@ -239,18 +291,16 @@ class ShelfActivity : Activity(), Listening.Listener {
         list.setOnItemClickListener { _, _, i, _ -> shown[i].uri.let { if (!picked.remove(it)) picked.add(it) }; update() }
         selectAll.setOnClickListener { if (selectAll.isChecked) picked.addAll(shown.map { it.uri }) else picked.clear(); update() }
         logs.setOnClickListener { showLogs = !showLogs; rebuild() }
-        all.filter { !it.log && isNew(it) }.let { if (it.size <= 20) picked.addAll(it.map { f -> f.uri }) }
+        all.filter { !it.log && !it.imported }.let { if (it.size <= 20) picked.addAll(it.map { f -> f.uri }) }
         rebuild()
     }
 
-    private fun findTxt(tree: Uri): List<Found> {
+    private fun findTxt(tree: Uri, status: (String) -> Unit): Scan {
         class Dir(val id: String, val depth: Int, val log: Boolean)
-        val out = ArrayList<Found>()
+        val all = ArrayList<Found>()
         val queue = ArrayDeque(listOf(Dir(DocumentsContract.getTreeDocumentId(tree), 0, false)))
-        val cols = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE)
-        // 文件极多时不再逐个看内容，只按名字判断，免得等太久
-        val deadline = SystemClock.elapsedRealtime() + 10_000
-        while (queue.isNotEmpty() && out.size < 2000) {
+        val cols = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_SIZE)
+        while (queue.isNotEmpty() && all.size < 2000) {
             val dir = queue.removeFirst()
             runCatching {
                 contentResolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, dir.id), cols, null, null)?.use { c ->
@@ -259,15 +309,37 @@ class ShelfActivity : Activity(), Listening.Listener {
                         if (c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) {
                             if (dir.depth < 6) queue.add(Dir(c.getString(0), dir.depth + 1, dir.log || LogFilter.isLogFolder(name)))
                         } else if (name.endsWith(".txt", true)) {
-                            val uri = DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0))
-                            val log = dir.log || LogFilter.isLogName(name) || (SystemClock.elapsedRealtime() < deadline && LogFilter.isLogContent(head(uri)))
-                            out.add(Found(name, uri, log))
+                            all.add(Found(name, DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0)), if (c.isNull(3)) -1 else c.getLong(3), dir.log || LogFilter.isLogName(name)))
                         }
                     }
                 }
             } // 个别子目录读不了就跳过
         }
-        return out.sortedBy { it.name }
+
+        // 只有大小相同的文件才可能内容相同，所以不必把每个文件都读一遍
+        val shelf = store.list()
+        val ids = shelf.mapTo(HashSet()) { it.id }
+        val sizes = shelf.mapTo(HashSet()) { it.bytes }
+        val oldTitles = shelf.filter { it.bytes == 0L }.mapTo(HashSet()) { it.title }
+        val sources = store.importedSources()
+        val sameSize = all.groupingBy { it.size }.eachCount()
+        // 文件极多时到点就停，剩下的只按名字判断；重复的在导入时还会再挡一次
+        val deadline = SystemClock.elapsedRealtime() + 45_000
+        val count = AtomicInteger()
+        val pool = Executors.newFixedThreadPool(4)
+        for (f in all) pool.execute {
+            if (SystemClock.elapsedRealtime() < deadline) {
+                if (!f.log) f.log = LogFilter.isLogContent(head(f.uri))
+                if (f.size < 0 || sameSize[f.size]!! > 1 || f.size in sizes || f.name.dropLast(4).trim() in oldTitles) f.id = store.contentId(contentResolver, f.uri)
+            }
+            count.incrementAndGet().let { if (it % 10 == 0) status("正在检查 $it/${all.size}…") }
+        }
+        pool.shutdown()
+        pool.awaitTermination(5, TimeUnit.MINUTES)
+        all.forEach { it.imported = it.uri.toString() in sources || it.id in ids }
+        // 同样的内容只留一份：优先留已导入的那个文件，其次不像日志的、名字短的
+        val files = all.sortedWith(compareBy({ it.uri.toString() !in sources }, { it.log }, { it.name.length }, { it.name })).distinctBy { it.id ?: it.uri.toString() }.sortedBy { it.name }
+        return Scan(files, all.count { !it.log } - files.count { !it.log })
     }
 
     /** 文件开头 4 KB。判断日志只看数字和符号，截断或编码不准都没关系 */
@@ -278,6 +350,7 @@ class ShelfActivity : Activity(), Listening.Listener {
     private fun import(uris: List<Uri>, openAfter: Boolean = false) {
         val busy = busy("正在导入…")
         io.execute {
+            val before = store.list().mapTo(HashSet()) { it.id }
             val done = ArrayList<BookMeta>()
             val failed = ArrayList<String>()
             uris.forEachIndexed { i, u ->
@@ -292,7 +365,15 @@ class ShelfActivity : Activity(), Listening.Listener {
                 refresh()
                 if (failed.isNotEmpty()) AlertDialog.Builder(this).setTitle("${failed.size} 个文件没有导入").setMessage(failed.joinToString("\n")).setPositiveButton("知道了", null).show()
                 else if (openAfter && done.size == 1) startActivity(ReaderActivity.intent(this, done[0].id))
-                else toast(if (done.size == 1) "已导入，共 ${done[0].chapters} 章" else "已导入 ${done.size} 本")
+                else {
+                    val fresh = done.distinctBy { it.id }.filter { it.id !in before }
+                    val again = done.size - fresh.size
+                    toast(when {
+                        fresh.isEmpty() -> "书架上已经有了，没有重复导入"
+                        done.size == 1 -> "已导入，共 ${done[0].chapters} 章"
+                        else -> "已导入 ${fresh.size} 本" + if (again > 0) "，跳过 $again 个重复" else ""
+                    })
+                }
             }
         }
     }

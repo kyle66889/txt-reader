@@ -15,8 +15,8 @@ android {
         applicationId = "app.tingshu.reader"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
     }
     signingConfigs {
         if (!signing.isEmpty) create("release") {
@@ -47,3 +47,6 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.16")
 }
+
+// 测试用到中文文件名，不依赖系统语言
+tasks.withType<Test>().configureEach { environment("LC_ALL", "C.UTF-8") }

@@ -36,9 +36,9 @@ import java.io.File
 /** 以真实目录为后端的文件提供者，代替手机的存储 */
 class DiskProvider : DocumentsProvider() {
     companion object { lateinit var root: File; const val AUTHORITY = "test.docs" }
-    private val cols = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_FLAGS)
+    private val cols = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_FLAGS, Document.COLUMN_SIZE)
     private fun at(id: String) = if (id == "ROOT") root else File(root, id)
-    private fun MatrixCursor.put(f: File) = addRow(arrayOf(f.relativeTo(root).path, f.name, if (f.isDirectory) Document.MIME_TYPE_DIR else "text/plain", Document.FLAG_SUPPORTS_DELETE))
+    private fun MatrixCursor.put(f: File) = addRow(arrayOf(f.relativeTo(root).path, f.name, if (f.isDirectory) Document.MIME_TYPE_DIR else "text/plain", Document.FLAG_SUPPORTS_DELETE, f.length()))
     override fun onCreate() = true
     override fun queryRoots(p: Array<out String>?): Cursor = MatrixCursor(arrayOf())
     override fun queryDocument(id: String, p: Array<out String>?): Cursor = MatrixCursor(cols).apply { File(root, id).let { if (it.exists()) put(it) } }
@@ -76,7 +76,7 @@ class ImportTest {
         File(dir, "2026-12-30.txt").writeText("第一章 看起来像小说\n正文。")
         File(dir, "20261231_app.txt").writeText("x")
         File(dir, "运行记录.txt").writeText((10..40).joinToString("\n") { "2026-12-31 10:00:$it INFO start" })
-        File(dir, "logs").mkdirs(); File(dir, "logs/abc.txt").writeText("x")
+        File(dir, "logs").mkdirs(); File(dir, "logs/abc.txt").writeText("yy")
         File(dir, "图片.jpg").writeText("x")
     }
 
@@ -166,5 +166,70 @@ class ImportTest {
         store.import(app.contentResolver, Uri.fromFile(File(dir, "小说03.txt"))); val a = shelf()
         confirmDelete(a, null); settle { store.list().isEmpty() }
         assertTrue(File(dir, "小说03.txt").exists())
+    }
+
+    private fun shot(v: View, name: String) {
+        if (v.width == 0) return
+        val p = System.getProperty("shots").orEmpty().ifEmpty { return }
+        val b = android.graphics.Bitmap.createBitmap(v.width, v.height, android.graphics.Bitmap.Config.ARGB_8888); v.draw(android.graphics.Canvas(b))
+        File(p, name).outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    @Test fun mergesDuplicates() {
+        File(dir, "小说01.txt").copyTo(File(dir, "deep/小说01 (1).txt")); File(dir, "小说02.txt").copyTo(File(dir, "另一个名字.txt"))
+        val a = shelf(); val d = scan(a)
+        assertEquals(24, d.names().size); assertEquals("已合并 2 个内容重复的文件", d.findViewById<TextView>(R.id.duplicates).text)
+        assertTrue("小说01.txt" in d.names() && "小说02.txt" in d.names())
+        shot(d.window!!.decorView, "13-duplicates.png")
+        d.all.performClick(); d.ok.performClick(); settle { store.list().size == 24 }
+        // 书架上已有的内容，换了文件名也认得出来
+        File(dir, "小说05.txt").renameTo(File(dir, "改过名.txt"))
+        assertTrue("改过名.txt（已导入）" in scan(a).names())
+    }
+
+    @Test fun recognisesBooksFromVersion10() {
+        val id = importOne("小说05.txt").id
+        val f = File(app.filesDir, "books/$id/meta.json"); f.writeText(org.json.JSONObject(f.readText()).apply { remove("bytes") }.toString())
+        app.getSharedPreferences("sources", 0).edit().clear().commit()
+        val d = scanFromMenu(shelf())
+        assertTrue("小说05.txt（已导入）" in d.names()); assertEquals(1, d.names().count { "已导入" in it })
+        importOne("小说05.txt"); assertTrue(store.list()[0].bytes > 0); assertEquals(1, store.list().size)
+    }
+
+    private fun scanFromMenu(a: Activity): AlertDialog {
+        a.findViewById<View>(R.id.add).performClick(); shadowOf(dialog).clickOnItem(1)
+        val started = shadowOf(a).nextStartedActivityForResult.intent
+        shadowOf(a).receiveResult(started, Activity.RESULT_OK, Intent().setData(tree).addFlags(3))
+        settle { dialog?.findViewById<View>(R.id.select_all) != null }
+        return dialog
+    }
+
+    private fun box() = ArrayList<View>().also { dialog.window!!.decorView.findViewsWithText(it, "同时删除", View.FIND_VIEWS_WITH_TEXT) }.firstOrNull() as CheckBox?
+
+    @Test fun selectAllAndDelete() {
+        for (i in 1..5) importOne("小说0$i.txt")
+        val a = shelf()
+        fun v(id: Int) = a.findViewById<TextView>(id)
+        assertEquals(View.GONE, v(R.id.delete_selected).visibility)
+        v(R.id.manage).performClick(); assertFalse(v(R.id.delete_selected).isEnabled)
+        v(R.id.shelf_all).performClick(); assertEquals("删除 5 本", v(R.id.delete_selected).text); assertEquals("全不选", v(R.id.shelf_all).text)
+        val g = a.findViewById<GridView>(R.id.grid)
+        g.performItemClick(g, 0, 0); assertEquals("已选 4 本", v(R.id.shelf_title).text); assertNull(shadowOf(a).nextStartedActivity)
+        main.idle(); shot(a.window.decorView, "14-select.png")
+        v(R.id.delete_selected).performClick(); assertFalse(box()!!.isChecked); box()!!.isChecked = true
+        main.idle(); shot(dialog.window!!.decorView, "15-delete.png")
+        dialog.ok.performClick(); settle { store.list().size == 1 }
+        assertEquals("只剩没选的那本的原文件", 1, (1..5).count { File(dir, "小说0$it.txt").exists() })
+        assertEquals("书架", v(R.id.shelf_title).text); assertEquals(View.GONE, v(R.id.delete_selected).visibility)
+        // 返回键退出多选，不退出应用
+        v(R.id.manage).performClick(); @Suppress("DEPRECATION") a.onBackPressed(); assertFalse(a.isFinishing); assertEquals("书架", v(R.id.shelf_title).text)
+    }
+
+    @Test fun batchKeepsBooksWhoseFileChanged() {
+        importOne("小说01.txt"); importOne("小说02.txt"); File(dir, "小说02.txt").writeText("换了")
+        val a = shelf(); a.findViewById<View>(R.id.manage).performClick(); a.findViewById<View>(R.id.shelf_all).performClick()
+        a.findViewById<View>(R.id.delete_selected).performClick(); box()!!.isChecked = true; dialog.ok.performClick()
+        settle { shadowOf(dialog).title == "删除了 1 本，1 本没有删除" }
+        assertEquals("小说02", store.list().single().title); assertTrue(File(dir, "小说02.txt").exists())
     }
 }

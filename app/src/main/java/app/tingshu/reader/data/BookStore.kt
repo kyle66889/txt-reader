@@ -13,7 +13,9 @@ import java.security.MessageDigest
 
 data class Progress(val chapter: Int, val offset: Int, val percent: Float, val time: Long)
 
-data class BookMeta(val id: String, val title: String, val chars: Int, val chapters: Int, val added: Long)
+data class BookMeta(val id: String, val title: String, val chars: Int, val chapters: Int, val added: Long,
+    /** 原文件字节数，去重时先比大小；1.0 导入的书没有记录，为 0 */
+    val bytes: Long = 0)
 
 class Book(val meta: BookMeta, val chapters: List<Chapter>, private val textFile: File) {
     /** 正文按 UTF-16 存放，字符位置乘 2 就是文件位置，读一章不必载入整本书。 */
@@ -61,7 +63,10 @@ class BookStore private constructor(private val context: Context) {
         val id = hash(bytes)
         val dir = File(root, id)
         if (runCatching { DocumentsContract.isDocumentUri(context, uri) }.getOrDefault(false)) sources.edit().putString(id, uri.toString()).apply()
-        if (dir.exists()) runCatching { return readMeta(dir) }
+        if (dir.exists()) runCatching {
+            val old = readMeta(dir)
+            return if (old.bytes > 0) old else old.copy(bytes = bytes.size.toLong()).also { writeMeta(dir, it) }
+        }
 
         val text = try { TextDecoder.decode(bytes) } catch (e: OutOfMemoryError) { throw ImportException("文件太大，内存不足") }
         val chapters = ChapterParser.parse(text)
@@ -85,7 +90,7 @@ class BookStore private constructor(private val context: Context) {
         val arr = JSONArray()
         chapters.forEach { arr.put(JSONArray().put(it.title).put(it.start).put(it.end).put(if (it.hasHeading) 1 else 0)) }
         File(tmp, "chapters.json").writeText(arr.toString())
-        val meta = BookMeta(id, name, text.length, chapters.size, System.currentTimeMillis())
+        val meta = BookMeta(id, name, text.length, chapters.size, System.currentTimeMillis(), bytes.size.toLong())
         writeMeta(tmp, meta)
         dir.deleteRecursively()
         if (!tmp.renameTo(dir)) throw ImportException("保存失败，请检查存储空间")
@@ -124,7 +129,18 @@ class BookStore private constructor(private val context: Context) {
         return if (ok) SourceDeletion.DELETED else SourceDeletion.DENIED
     }
 
-    private fun hash(b: ByteArray) = MessageDigest.getInstance("SHA-1").digest(b).joinToString("") { "%02x".format(it) }
+    private fun hash(b: ByteArray) = hex(MessageDigest.getInstance("SHA-1").digest(b))
+    private fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
+
+    /** 文件内容对应的书 id；读不了时返回 null */
+    fun contentId(resolver: ContentResolver, uri: Uri): String? = runCatching {
+        resolver.openInputStream(uri)!!.use { s ->
+            val d = MessageDigest.getInstance("SHA-1")
+            val buf = ByteArray(1 shl 16)
+            while (true) { val n = s.read(buf); if (n < 0) break; d.update(buf, 0, n) }
+            hex(d.digest())
+        }
+    }.getOrNull()
 
     fun progress(id: String): Progress? {
         val p = progress.getString(id, null)?.split(":") ?: return null
@@ -136,11 +152,11 @@ class BookStore private constructor(private val context: Context) {
     }
 
     private fun readMeta(dir: File) = JSONObject(File(dir, "meta.json").readText()).let {
-        BookMeta(dir.name.removeSuffix(TMP), it.getString("title"), it.getInt("chars"), it.getInt("chapters"), it.getLong("added"))
+        BookMeta(dir.name.removeSuffix(TMP), it.getString("title"), it.getInt("chars"), it.getInt("chapters"), it.getLong("added"), it.optLong("bytes"))
     }
 
     private fun writeMeta(dir: File, m: BookMeta) = File(dir, "meta.json").writeText(
-        JSONObject().put("title", m.title).put("chars", m.chars).put("chapters", m.chapters).put("added", m.added).toString()
+        JSONObject().put("title", m.title).put("chars", m.chars).put("chapters", m.chapters).put("added", m.added).put("bytes", m.bytes).toString()
     )
 
     private fun readAll(input: InputStream): ByteArray {
