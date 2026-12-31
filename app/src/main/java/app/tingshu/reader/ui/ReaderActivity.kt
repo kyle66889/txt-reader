@@ -1,0 +1,497 @@
+package app.tingshu.reader.ui
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.graphics.Typeface
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.speech.tts.TextToSpeech
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.*
+import app.tingshu.reader.R
+import app.tingshu.reader.data.*
+import app.tingshu.reader.tts.Listening
+import java.util.Locale
+
+/** 阅读界面，以及目录、排版设置、听书面板。 */
+class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
+    private enum class Overlay { NONE, MENU, STYLE, LISTEN, TOC }
+
+    private val prefs by lazy { Prefs.get(this) }
+    private val store by lazy { BookStore.get(this) }
+    private lateinit var book: Book
+    private lateinit var reader: ReaderView
+    private var overlay = Overlay.NONE
+    private var bars = Bars(0, 0, 0)
+    private val dp by lazy { resources.displayMetrics.density }
+    private val main = Handler(Looper.getMainLooper())
+
+    /** 页面是否跟着朗读走；用户自己翻开后就不再抢页 */
+    private var follow = true
+    private val listening get() = Listening.bookId == book.meta.id
+
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        val b = intent.getStringExtra("book")?.let { store.open(it) }
+        if (b == null || b.chapters.isEmpty()) { toast("这本书打不开了，请重新导入"); finish(); return }
+        book = b
+        setContentView(R.layout.activity_reader)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        reader = findViewById(R.id.reader)
+        reader.callback = this
+        edgeToEdge {
+            bars = it
+            reader.setInsets(it.top, it.bottom, it.side)
+            findViewById<View>(R.id.top_bar).setPadding(it.side, it.top, it.side, 0)
+            for (id in intArrayOf(R.id.menu, R.id.style_panel, R.id.listen_panel)) findViewById<View>(id).setPadding(it.side, 0, it.side, it.bottom)
+            findViewById<View>(R.id.toc).setPadding(it.side, it.top, 0, it.bottom)
+        }
+        val p = store.progress(book.meta.id)
+        if (listening) reader.open(book, Listening.chapter, Listening.word) else reader.open(book, p?.chapter ?: 0, p?.offset ?: 0)
+        // 打开即记一次，书架按最近阅读排序
+        savePosition(reader.chapter, reader.offset)
+        setUpMenu()
+        setUpStyle()
+        setUpListen()
+        setUpToc()
+        applyTheme()
+        show(Overlay.NONE)
+        Listening.add(this)
+        onListeningChanged()
+    }
+
+    override fun onDestroy() {
+        Listening.remove(this)
+        main.removeCallbacksAndMessages(null)
+        probe?.shutdown()
+        super.onDestroy()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (this::book.isInitialized && listening) { if (follow) reader.goTo(Listening.chapter, Listening.word, false); onListeningChanged() }
+    }
+
+    private fun savePosition(chapter: Int, offset: Int) {
+        val c = book.chapters[chapter]
+        store.saveProgress(book.meta.id, chapter, offset, book.percent(chapter, offset / (c.end - c.start).coerceAtLeast(1).toFloat()))
+    }
+
+    // ---- ReaderView.Callback ----
+
+    override fun onCenterTap() = show(if (overlay == Overlay.NONE) Overlay.MENU else Overlay.NONE)
+
+    override fun onLongPress(chapter: Int, offset: Int) {
+        val t = book.load(chapter)
+        val s = t.sentences.getOrNull(t.sentenceAt(offset)) ?: return
+        listenFrom(chapter, s.start)
+        toast("从这一句开始朗读")
+    }
+
+    override fun onPosition(chapter: Int, offset: Int, byUser: Boolean) {
+        if (byUser) follow = listening && reader.shows(Listening.chapter, Listening.word)
+        // 朗读时进度以朗读位置为准，由服务保存
+        if (!listening) savePosition(chapter, offset)
+        updateMenu()
+    }
+
+    override fun onEdge(end: Boolean) = toast(if (end) "已经是最后一页" else "已经是第一页")
+
+    // ---- 听书 ----
+
+    private fun listenFrom(chapter: Int, offset: Int, limit: Int = Int.MAX_VALUE) {
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1) // 拒绝也能朗读，只是没有通知栏控制
+        follow = true
+        Listening.play(this, book.meta.id, chapter, offset, limit)
+    }
+
+    private fun listenFromPage() = listenFrom(reader.chapter, reader.pageStart, reader.pageEnd)
+
+    override fun onListeningChanged() {
+        if (listening) {
+            reader.setSpeaking(Listening.chapter, Listening.start, Listening.end)
+            if (follow && !reader.shows(Listening.chapter, Listening.word)) reader.goTo(Listening.chapter, Listening.word, false)
+        } else reader.setSpeaking(-1, 0, 0)
+        updateListen()
+    }
+
+    override fun onListeningError(e: Listening.Error) {
+        if (isFinishing || isDestroyed) return
+        val b = AlertDialog.Builder(this).setNegativeButton("取消", null).setPositiveButton("去设置") { _, _ -> openTtsSettings() }
+        when (e) {
+            Listening.Error.NO_ENGINE -> b.setTitle("语音引擎无法启动").setMessage("手机上没有可用的“文字转语音”引擎。请在系统设置里启用一个，或安装 Google 文字转语音等引擎。")
+            Listening.Error.NO_CHINESE -> b.setTitle("当前引擎没有中文语音").setMessage("请在系统的“文字转语音”设置里下载中文语音包，或换一个引擎。")
+                .setNeutralButton("仍然朗读") { _, _ -> prefs.anyLanguage = true; Listening.toggle() }
+            Listening.Error.FAILED -> b.setTitle("朗读中断了").setMessage("语音引擎连续出错。如果用的是在线声音，请检查网络；也可以换一个声音或引擎再试。")
+        }
+        b.show()
+    }
+
+    // ---- 菜单 ----
+
+    private fun show(o: Overlay) {
+        val before = overlay
+        overlay = o
+        fun vis(id: Int, on: Boolean) { findViewById<View>(id).visibility = if (on) View.VISIBLE else View.GONE }
+        vis(R.id.top_bar, o == Overlay.MENU)
+        vis(R.id.menu, o == Overlay.MENU)
+        vis(R.id.style_panel, o == Overlay.STYLE)
+        vis(R.id.listen_panel, o == Overlay.LISTEN)
+        vis(R.id.scrim, o != Overlay.NONE)
+        findViewById<View>(R.id.scrim).setBackgroundColor(if (o == Overlay.TOC) 0x66000000 else 0)
+        val toc = findViewById<View>(R.id.toc)
+        toc.animate().cancel()
+        if (o == Overlay.TOC) {
+            openToc()
+            toc.visibility = View.VISIBLE
+            toc.translationX = -320 * dp
+            toc.animate().translationX(0f).setDuration(200).start()
+        } else toc.visibility = View.GONE
+        if (o != Overlay.NONE && before == Overlay.NONE && o != Overlay.TOC) {
+            val v = findViewById<View>(when (o) { Overlay.MENU -> R.id.menu; Overlay.STYLE -> R.id.style_panel; else -> R.id.listen_panel })
+            v.translationY = 60 * dp; v.alpha = 0f
+            v.animate().translationY(0f).alpha(1f).setDuration(160).start()
+        }
+        if (o == Overlay.MENU) updateMenu()
+        if (o == Overlay.LISTEN) { updateListen(); loadEngine() }
+        tick()
+    }
+
+    private fun click(id: Int, f: () -> Unit) = findViewById<View>(id).setOnClickListener { f() }
+
+    private fun setUpMenu() {
+        click(R.id.scrim) { show(Overlay.NONE) }
+        click(R.id.back) { finish() }
+        findViewById<TextView>(R.id.book_title).text = book.meta.title
+        click(R.id.prev_chapter) { jumpChapter(reader.chapter - 1) }
+        click(R.id.next_chapter) { jumpChapter(reader.chapter + 1) }
+        findViewById<SeekBar>(R.id.chapter_seek).apply {
+            max = book.chapters.size - 1
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar, v: Int, user: Boolean) { if (user) label(v) }
+                override fun onStartTrackingTouch(s: SeekBar) = Unit
+                override fun onStopTrackingTouch(s: SeekBar) = jumpChapter(s.progress)
+            })
+        }
+        click(R.id.btn_toc) { show(Overlay.TOC) }
+        click(R.id.btn_listen) {
+            show(Overlay.LISTEN)
+            if (!listening) listenFromPage()
+        }
+        click(R.id.btn_night) { prefs.night = !prefs.night; applyTheme() }
+        click(R.id.btn_style) { show(Overlay.STYLE) }
+    }
+
+    private fun jumpChapter(i: Int) {
+        if (i !in book.chapters.indices) { onEdge(i > 0); return }
+        reader.goTo(i, 0)
+    }
+
+    private fun label(i: Int) { findViewById<TextView>(R.id.chapter_label).text = "${book.chapters[i].title}（${i + 1}/${book.chapters.size}）" }
+
+    private fun updateMenu() {
+        label(reader.chapter)
+        findViewById<SeekBar>(R.id.chapter_seek).progress = reader.chapter
+    }
+
+    // ---- 目录 ----
+
+    private fun setUpToc() {
+        findViewById<TextView>(R.id.toc_title).text = book.meta.title
+        findViewById<TextView>(R.id.toc_count).text = "共 ${book.chapters.size} 章"
+        findViewById<ListView>(R.id.toc_list).apply {
+            adapter = object : ArrayAdapter<String>(this@ReaderActivity, R.layout.item_chapter, book.chapters.map { it.title }) {
+                override fun getView(i: Int, v: View?, parent: ViewGroup) = (super.getView(i, v, parent) as TextView).apply {
+                    setTextColor(if (i == reader.chapter) prefs.theme.accent else prefs.theme.fg)
+                }
+            }
+            setOnItemClickListener { _, _, i, _ -> show(Overlay.NONE); jumpChapter(i) }
+        }
+    }
+
+    private fun openToc() = findViewById<ListView>(R.id.toc_list).run {
+        (adapter as BaseAdapter).notifyDataSetChanged()
+        setSelection((reader.chapter - 4).coerceAtLeast(0))
+    }
+
+    // ---- 排版设置 ----
+
+    private fun setUpStyle() {
+        fun stepper(minus: Int, value: Int, plus: Int, show: () -> String, change: (Int) -> Unit) {
+            val v = findViewById<TextView>(value)
+            v.text = show()
+            fun step(d: Int) { change(d); v.text = show(); reader.applyPrefs() }
+            click(minus) { step(-1) }
+            click(plus) { step(1) }
+        }
+        stepper(R.id.size_minus, R.id.size_value, R.id.size_plus, { "${prefs.fontSize}" }) { prefs.fontSize += it }
+        stepper(R.id.space_minus, R.id.space_value, R.id.space_plus, { "%.1f".format(prefs.lineSpacing / 10f) }) { prefs.lineSpacing += it }
+        stepper(R.id.margin_minus, R.id.margin_value, R.id.margin_plus, { "${prefs.margin}" }) { prefs.margin += it * 2 }
+    }
+
+    private fun buildStyleChoices() {
+        choices(R.id.fonts, buildList {
+            add(Choice("系统字体", prefs.font == Prefs.FONT_SYSTEM) { font(Prefs.FONT_SYSTEM) })
+            add(Choice("宋体", prefs.font == Prefs.FONT_SERIF, Typeface.SERIF) { font(Prefs.FONT_SERIF) })
+            for (f in prefs.customFonts()) add(Choice(f.substringBeforeLast('.'), prefs.font == f, onLong = {
+                AlertDialog.Builder(this@ReaderActivity).setTitle("删除这个字体？").setMessage(f).setNegativeButton("取消", null)
+                    .setPositiveButton("删除") { _, _ -> prefs.deleteFont(f); applyTheme() }.show()
+            }) { font(f) })
+            add(Choice("＋ 导入字体", false) { pickFont() })
+        })
+        choices(R.id.anims, listOf("覆盖" to Prefs.ANIM_COVER, "平移" to Prefs.ANIM_SLIDE, "无" to Prefs.ANIM_NONE).map { (n, v) ->
+            Choice(n, prefs.pageAnim == v) { prefs.pageAnim = v; buildStyleChoices() }
+        })
+        findViewById<LinearLayout>(R.id.themes).apply {
+            removeAllViews()
+            Prefs.THEMES.forEachIndexed { i, t ->
+                val on = !prefs.night && prefs.dayTheme == i
+                addView(View(this@ReaderActivity).apply {
+                    contentDescription = "背景：${t.name}" + if (on) "，已选" else ""
+                    background = pill(t.bg, if (on) prefs.theme.accent else withAlpha(t.fg, 50), 18 * dp, t.fg)
+                    setOnClickListener { prefs.night = false; prefs.dayTheme = i; applyTheme() }
+                }, LinearLayout.LayoutParams(0, (36 * dp).toInt(), 1f).apply { marginEnd = (10 * dp).toInt() })
+            }
+        }
+    }
+
+    private fun font(f: String) { prefs.font = f; applyTheme() }
+
+    @Suppress("DEPRECATION")
+    private fun pickFont() = runCatching {
+        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), FONT)
+    }.onFailure { toast("系统没有文件选择器") }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(code: Int, result: Int, data: Intent?) {
+        val uri = data?.data ?: return
+        if (code != FONT || result != RESULT_OK) return
+        Thread {
+            val ok = prefs.importFont(uri)
+            main.post { if (ok) applyTheme() else toast("这个文件不是可用的字体（支持 TTF / OTF）") }
+        }.start()
+    }
+
+    // ---- 听书面板 ----
+
+    private fun setUpListen() {
+        click(R.id.tts_toggle) { if (listening) Listening.toggle() else listenFromPage() }
+        click(R.id.tts_prev) { follow = true; Listening.previous() }
+        click(R.id.tts_next) { follow = true; Listening.next() }
+        click(R.id.tts_stop) { Listening.stop(); show(Overlay.NONE) }
+        click(R.id.tts_here) {
+            if (listening && !reader.shows(Listening.chapter, Listening.word)) { follow = true; reader.goTo(Listening.chapter, Listening.word, false); updateListen() }
+            else listenFromPage()
+        }
+        fun slider(id: Int, value: Int, get: () -> Float, set: (Float) -> Unit) {
+            val label = findViewById<TextView>(value)
+            label.text = "%.1f".format(get())
+            findViewById<SeekBar>(id).apply {
+                max = 25 // 0.5 ~ 3.0
+                contentDescription = if (id == R.id.rate_seek) "语速" else "音调"
+                progress = Math.round(get() * 10) - 5
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(s: SeekBar, v: Int, user: Boolean) { label.text = "%.1f".format((v + 5) / 10f) }
+                    override fun onStartTrackingTouch(s: SeekBar) = Unit
+                    override fun onStopTrackingTouch(s: SeekBar) { set((s.progress + 5) / 10f); Listening.settingsChanged() }
+                })
+            }
+        }
+        slider(R.id.rate_seek, R.id.rate_value, { prefs.rate }) { prefs.rate = it }
+        slider(R.id.pitch_seek, R.id.pitch_value, { prefs.pitch }) { prefs.pitch = it }
+        click(R.id.engine) { chooseEngine() }
+        click(R.id.voice) { chooseVoice() }
+        click(R.id.tts_settings) { openTtsSettings() }
+    }
+
+    private fun updateListen() {
+        val playing = listening && Listening.playing
+        findViewById<ImageButton>(R.id.tts_toggle).apply {
+            setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
+            contentDescription = if (playing) "暂停" else "开始朗读"
+        }
+        findViewById<TextView>(R.id.tts_here).text = if (listening && !reader.shows(Listening.chapter, Listening.word)) "回到朗读处" else "从本页读"
+        val t = findViewById<TextView>(R.id.timer_state)
+        t.text = when {
+            !listening -> "开始朗读后可设置"
+            Listening.stopAtChapterEnd -> "读完本章后停止"
+            Listening.timerAt > 0 -> (Listening.timerLeft / 1000).let { "%d:%02d 后停止".format(it / 60, it % 60) }
+            else -> "未开启"
+        }
+        val key = "$listening/${Listening.timerAt}/${Listening.stopAtChapterEnd}/${prefs.night}/${prefs.dayTheme}"
+        if (overlay == Overlay.LISTEN && key != timerKey) { timerKey = key; buildTimer() }
+        findViewById<TextView>(R.id.btn_listen_text).text = if (listening) "正在听" else "听书"
+    }
+
+    private var timerKey = ""
+
+    private fun buildTimer() {
+        val minutes = Listening.timerMinutes
+        val off = Listening.timerAt == 0L && !Listening.stopAtChapterEnd
+        fun set(m: Int) { if (listening) { Listening.setTimer(m) } else toast("先开始朗读，再设置定时") }
+        choices(R.id.timers, buildList {
+            add(Choice("不限", off) { set(0) })
+            add(Choice("读完本章", Listening.stopAtChapterEnd) { if (listening) Listening.setStopAtChapterEnd() else toast("先开始朗读，再设置定时") })
+            for (m in PRESETS) add(Choice("${m}分钟", minutes == m) { set(m) })
+            add(Choice(if (minutes > 0 && minutes !in PRESETS) "自定义 ${minutes}分" else "自定义", minutes > 0 && minutes !in PRESETS) { customTimer { set(it) } })
+        })
+    }
+
+    private fun customTimer(set: (Int) -> Unit) {
+        val pick = NumberPicker(this).apply { minValue = 1; maxValue = 300; value = 45; wrapSelectorWheel = false }
+        AlertDialog.Builder(this).setTitle("多少分钟后停止朗读").setView(FrameLayout(this).apply {
+            addView(pick, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        }).setNegativeButton("取消", null).setPositiveButton("确定") { _, _ -> pick.clearFocus(); set(pick.value) }.show()
+    }
+
+    /** 面板打开时每秒刷新倒计时 */
+    private fun tick() {
+        main.removeCallbacks(ticker)
+        if (overlay == Overlay.LISTEN) main.postDelayed(ticker, 1000)
+    }
+
+    private val ticker = Runnable { updateListen(); tick() }
+
+    /** 只用来列出引擎和声音，不发声 */
+    private var probe: TextToSpeech? = null
+    private var probeEngine: String? = null
+    private var probeReady = false
+
+    private fun loadEngine() {
+        if (probe != null && probeEngine == prefs.engine) { labelEngine(); return }
+        probe?.shutdown()
+        probeEngine = prefs.engine
+        probeReady = false
+        val want = prefs.engine
+        probe = TextToSpeech(this, { s ->
+            main.post { if (want == probeEngine && !isDestroyed) { probeReady = s == TextToSpeech.SUCCESS; labelEngine() } }
+        }, want.ifEmpty { null })
+        labelEngine()
+    }
+
+    private fun labelEngine() {
+        val engines = runCatching { probe?.engines }.getOrNull().orEmpty()
+        findViewById<TextView>(R.id.engine).text = if (prefs.engine.isEmpty()) "跟随系统" + (engines.firstOrNull { it.name == probe?.defaultEngine }?.let { "（${it.label}）" } ?: "")
+        else engines.firstOrNull { it.name == prefs.engine }?.label ?: prefs.engine
+        findViewById<TextView>(R.id.voice).text = if (prefs.voice.isEmpty()) "默认中文" else voices().firstOrNull { it.second == prefs.voice }?.first ?: "默认中文"
+    }
+
+    private fun chooseEngine() {
+        val engines = runCatching { probe?.engines }.getOrNull().orEmpty()
+        val names = listOf("") + engines.map { it.name }
+        AlertDialog.Builder(this).setTitle("语音引擎").setSingleChoiceItems((listOf("跟随系统") + engines.map { it.label }).toTypedArray(), names.indexOf(prefs.engine)) { d, i ->
+            d.dismiss()
+            if (names[i] != prefs.engine) { prefs.engine = names[i]; loadEngine(); Listening.settingsChanged() }
+        }.setNegativeButton("取消", null).show()
+    }
+
+    private fun voices(): List<Pair<String, String>> {
+        if (!probeReady) return emptyList()
+        val zh = runCatching { probe?.voices }.getOrNull().orEmpty()
+            .filter { it.locale.language in listOf("zh", "cmn", "yue", "zho", "chi") && "notInstalled" !in it.features.orEmpty() }
+            .sortedWith(compareBy({ it.isNetworkConnectionRequired }, { it.locale.toString() }, { it.name }))
+        val count = HashMap<String, Int>()
+        return zh.map { v ->
+            val kind = v.locale.getDisplayName(Locale.SIMPLIFIED_CHINESE)
+            val n = (count[kind] ?: 0) + 1
+            count[kind] = n
+            "$kind $n${if (v.isNetworkConnectionRequired) " · 在线" else ""}" to v.name
+        }
+    }
+
+    private fun chooseVoice() {
+        val v = voices()
+        if (v.isEmpty()) { toast(if (probeReady) "这个引擎没有列出中文声音，将使用它的默认声音" else "语音引擎还没准备好"); return }
+        val names = listOf("") + v.map { it.second }
+        AlertDialog.Builder(this).setTitle("声音").setSingleChoiceItems((listOf("默认中文") + v.map { it.first }).toTypedArray(), names.indexOf(prefs.voice)) { _, i ->
+            prefs.voice = names[i]; labelEngine(); Listening.settingsChanged() // 不关闭，方便边听边选
+        }.setPositiveButton("完成", null).show()
+    }
+
+    // ---- 外观 ----
+
+    private class Choice(val label: String, val on: Boolean, val face: Typeface? = null, val onLong: (() -> Unit)? = null, val action: () -> Unit)
+
+    private fun choices(id: Int, list: List<Choice>) {
+        val t = prefs.theme
+        findViewById<LinearLayout>(id).apply {
+            removeAllViews()
+            for (c in list) addView(TextView(this@ReaderActivity).apply {
+                text = c.label
+                textSize = 14f
+                gravity = Gravity.CENTER
+                isSelected = c.on
+                c.face?.let { typeface = it }
+                setTextColor(if (c.on) t.accent else t.fg)
+                background = pill(if (c.on) withAlpha(t.accent, 26) else withAlpha(t.fg, 14), if (c.on) t.accent else 0, 18 * dp, t.fg)
+                setPadding((16 * dp).toInt(), 0, (16 * dp).toInt(), 0)
+                setOnClickListener { c.action() }
+                c.onLong?.let { f -> setOnLongClickListener { f(); true } }
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, (36 * dp).toInt()).apply { marginEnd = (10 * dp).toInt() })
+        }
+    }
+
+    private fun applyTheme() {
+        val t = prefs.theme
+        reader.applyPrefs()
+        setDarkBars(t.dark)
+        for (id in intArrayOf(R.id.top_bar, R.id.menu, R.id.style_panel, R.id.listen_panel, R.id.toc)) findViewById<View>(id).let { it.setBackgroundColor(t.panel); tint(it, t) }
+        findViewById<ImageView>(R.id.btn_night_icon).setImageResource(if (prefs.night) R.drawable.ic_sun else R.drawable.ic_moon)
+        findViewById<TextView>(R.id.btn_night_text).text = if (prefs.night) "日间" else "夜间"
+        findViewById<ImageButton>(R.id.tts_toggle).apply { background = pill(t.accent, 0, 30 * dp, 0xFFFFFF); imageTintList = ColorStateList.valueOf(t.panel) }
+        findViewById<ListView>(R.id.toc_list).let { (it.adapter as? BaseAdapter)?.notifyDataSetChanged() }
+        buildStyleChoices()
+        timerKey = ""
+        updateListen()
+    }
+
+    private fun tint(v: View, t: ReadTheme) {
+        when (v) {
+            is AbsListView -> return
+            is TextView -> v.setTextColor(if (v.tag == "dim") t.dim else t.fg)
+            is ImageView -> v.imageTintList = ColorStateList.valueOf(t.fg)
+            is SeekBar -> {
+                v.thumbTintList = ColorStateList.valueOf(t.accent)
+                v.progressTintList = ColorStateList.valueOf(t.accent)
+                v.progressBackgroundTintList = ColorStateList.valueOf(t.dim)
+            }
+            is ViewGroup -> for (i in 0 until v.childCount) tint(v.getChildAt(i), t)
+        }
+        if (v.tag == "line") v.setBackgroundColor(withAlpha(t.fg, 24))
+        if (v.tag == "step") v.background = pill(withAlpha(t.fg, 14), 0, 18 * dp, t.fg)
+    }
+
+    // ---- 按键 ----
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() { if (overlay != Overlay.NONE) show(Overlay.NONE) else finish() }
+
+    /** 音量键翻页；朗读时留给系统调音量 */
+    override fun onKeyDown(code: Int, e: KeyEvent): Boolean {
+        val dir = when (code) { KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> 1; KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_PAGE_UP -> -1; else -> 0 }
+        if (dir == 0 || Listening.active || overlay != Overlay.NONE) return super.onKeyDown(code, e)
+        reader.turn(dir)
+        return true
+    }
+
+    override fun onKeyUp(code: Int, e: KeyEvent): Boolean =
+        if ((code == KeyEvent.KEYCODE_VOLUME_DOWN || code == KeyEvent.KEYCODE_VOLUME_UP) && !Listening.active && overlay == Overlay.NONE) true else super.onKeyUp(code, e)
+
+    companion object {
+        private const val FONT = 1
+        private val PRESETS = listOf(15, 30, 60, 90)
+        fun intent(c: Context, id: String): Intent = Intent(c, ReaderActivity::class.java).putExtra("book", id)
+    }
+}

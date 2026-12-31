@@ -1,0 +1,5 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
+    <app.tingshu.reader.ui.CoverView android:id="@+id/cover" android:layout_width="match_parent" android:layout_height="wrap_content" />
+    <TextView android:id="@+id/title" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:ellipsize="end" android:lines="2" android:textColor="@color/ink" android:textSize="14sp" />
+    <TextView android:id="@+id/info" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:ellipsize="end" android:maxLines="1" android:textColor="@color/dim" android:textSize="12sp" />
+</LinearLayout>

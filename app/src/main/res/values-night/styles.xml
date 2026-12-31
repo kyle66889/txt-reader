@@ -1,0 +1,12 @@
+<resources>
+    <color name="bg">#16171A</color>
+    <color name="ink">#D5D3CF</color>
+    <color name="dim">#83807A</color>
+    <color name="surface">#2A2B30</color>
+    <style name="Dialogs" parent="android:Theme.Material.Dialog.Alert"><item name="android:colorAccent">#E0776F</item></style>
+    <style name="App" parent="android:Theme.Material.NoActionBar">
+        <item name="android:colorAccent">#E0776F</item>
+        <item name="android:windowBackground">@color/bg</item>
+        <item name="android:alertDialogTheme">@style/Dialogs</item>
+    </style>
+</resources>

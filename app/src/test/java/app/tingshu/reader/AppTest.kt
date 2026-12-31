@@ -1,0 +1,245 @@
+package app.tingshu.reader
+
+import android.app.Activity
+import android.app.Application
+import android.app.NotificationManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.net.Uri
+import android.os.Looper
+import android.speech.tts.TextToSpeech
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.widget.*
+import app.tingshu.reader.data.*
+import app.tingshu.reader.tts.*
+import app.tingshu.reader.ui.*
+import org.junit.*
+import org.junit.Assert.*
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.controller.ServiceController
+import org.robolectric.annotation.*
+import org.robolectric.shadows.ShadowTextToSpeech
+import java.io.File
+import java.nio.charset.Charset
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+/** 导入、阅读、翻页、朗读的整体流程（Robolectric，用模拟的 TTS 引擎）。 */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "zh-rCN-w400dp-h860dp-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@LooperMode(LooperMode.Mode.PAUSED)
+class AppTest {
+    private val app: Application get() = RuntimeEnvironment.getApplication()
+    private val store get() = BookStore.get(app)
+    private val main get() = shadowOf(Looper.getMainLooper())
+    private var service: ServiceController<TtsService>? = null
+
+    @Before fun setUp() {
+        // 单例在用例之间要重置，否则会指向上一个用例的临时目录
+        for (c in listOf(BookStore::class.java, Prefs::class.java)) c.getDeclaredField("instance").apply { isAccessible = true }.set(null, null)
+        ShadowTextToSpeech.addLanguageAvailability(Locale.SIMPLIFIED_CHINESE)
+    }
+
+    @After fun tearDown() { service?.destroy(); ShadowTextToSpeech.reset() }
+
+    private fun file(name: String, bytes: ByteArray) = Uri.fromFile(File(app.cacheDir, name).apply { writeBytes(bytes) })
+
+    private fun novel(chapters: Int = 12, paras: Int = 30) = buildString {
+        append("《山中来信》\n作者：佚名\n\n")
+        for (i in 1..chapters) {
+            append("第${i}章 ${listOf("雨夜", "旧书店", "远行", "渡口")[i % 4]}\n\n")
+            repeat(paras) { append("    那天夜里下着雨，街上的灯一盏一盏灭了。他把信折好，放进抽屉，听见楼下有人轻轻敲门。\n\n    “这么晚了，是谁？”他问。没有人回答。\n\n") }
+        }
+    }
+
+    private fun import() = store.import(app.contentResolver, file("山中来信.txt", novel().toByteArray(Charset.forName("GB18030"))))
+
+    private fun reader(id: String) = Robolectric.buildActivity(ReaderActivity::class.java, ReaderActivity.intent(app, id)).setup().get().also { settle() }
+
+    /** 等后台线程和主线程都跑完 */
+    private fun settle(cond: () -> Boolean = { true }) {
+        val end = System.currentTimeMillis() + 5000
+        do { main.idle(); Thread.sleep(20); main.idle() } while (!cond() && System.currentTimeMillis() < end)
+    }
+
+    private fun startService() {
+        val i = shadowOf(app).nextStartedService ?: error("没有启动朗读服务")
+        if (service == null) service = Robolectric.buildService(TtsService::class.java, i).create()
+        service!!.withIntent(i).startCommand(0, 1)
+    }
+
+    private fun shot(a: Activity, name: String) {
+        val dir = System.getProperty("shots").orEmpty().ifEmpty { return }
+        val v = a.window.decorView
+        val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
+        v.draw(Canvas(b))
+        File(dir).mkdirs()
+        File(dir, "$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    private fun Activity.tap(id: Int) { assertTrue(findViewById<View>(id).performClick()); settle() }
+    private fun Activity.touch(fx: Float) {
+        val v = findViewById<View>(R.id.reader)
+        val t = android.os.SystemClock.uptimeMillis()
+        for (a in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) v.dispatchTouchEvent(MotionEvent.obtain(t, t + 20, a, v.width * fx, v.height / 2f, 0))
+        main.idleFor(500, TimeUnit.MILLISECONDS)
+    }
+    private val Activity.view get() = findViewById<ReaderView>(R.id.reader)
+    private fun shown(a: Activity, id: Int) = a.findViewById<View>(id).visibility == View.VISIBLE
+
+    @Test fun importsAndRejects() {
+        val m = import()
+        assertEquals("山中来信", m.title); assertEquals(13, m.chapters)
+        assertEquals(m, import()); assertEquals(1, store.list().size)
+        val b = store.open(m.id)!!
+        assertTrue(b.load(1).text.startsWith("第1章 旧书店\n　　那天夜里"))
+        assertTrue(b.load(12).text.endsWith("没有人回答。"))
+        for ((n, x) in listOf("a.txt" to ByteArray(0), "b.zip" to byteArrayOf(0x50, 0x4B, 3, 4, 9), "c.txt" to "  \n".toByteArray()))
+            assertThrows(n, ImportException::class.java) { store.import(app.contentResolver, file(n, x)) }
+        store.rename(m.id, "新名字"); assertEquals("新名字", store.list()[0].title)
+        store.delete(m.id); assertEquals(0, store.list().size); assertNull(store.open(m.id))
+    }
+
+    @Test fun shelfShowsBooks() {
+        val empty = Robolectric.buildActivity(ShelfActivity::class.java).setup().get()
+        settle(); shot(empty, "1-shelf-empty")
+        assertTrue(shown(empty, R.id.empty))
+        import()
+        for (n in listOf("斗破苍穹", "一个名字特别特别长的小说用来测试换行和省略的效果", "三体")) store.import(app.contentResolver, file("$n.txt", "第一章 $n\n正文。".toByteArray()))
+        val a = Robolectric.buildActivity(ShelfActivity::class.java).setup().get()
+        settle(); shot(a, "2-shelf")
+        assertEquals(4, a.findViewById<GridView>(R.id.grid).count)
+    }
+
+    @Test fun turnsPagesAndRemembersPosition() {
+        val m = import()
+        val a = reader(m.id)
+        assertEquals(0, a.view.chapter)
+        a.touch(0.9f); assertEquals("开头只有一页，应进入第一章", 1, a.view.chapter)
+        shot(a, "3-reader")
+        a.touch(0.9f); val second = a.view.offset; assertTrue(second > 0)
+        a.touch(0.1f); assertEquals(0, a.view.offset)
+        a.touch(0.1f); assertEquals(0, a.view.chapter)
+        a.touch(0.1f); assertEquals(0, a.view.chapter)
+        repeat(3) { a.touch(0.9f) }
+        val pos = a.view.chapter to a.view.offset
+        val again = reader(m.id)
+        assertEquals(pos, again.view.chapter to again.view.offset)
+        // 换字号后仍停在包含原位置的那一页
+        again.touch(0.5f); assertTrue(shown(again, R.id.menu)); shot(again, "4-menu")
+        again.tap(R.id.btn_style); shot(again, "5-style")
+        repeat(6) { again.tap(R.id.size_plus) }
+        assertEquals(26, Prefs.get(app).fontSize)
+        assertTrue(again.view.shows(pos.first, pos.second)); shot(again, "6-big-font")
+        repeat(3) { again.tap(R.id.space_plus) }
+        assertTrue(again.view.shows(pos.first, pos.second))
+    }
+
+    @Test fun pagesCoverChapterExactly() {
+        val b = store.open(import().id)!!
+        val p = Paginator(b) {}
+        for (size in listOf(24f, 40f, 90f)) {
+            p.setStyle(PageStyle(600, 1000, size, 1.6f, android.graphics.Typeface.DEFAULT))
+            val c = p.get(3)
+            assertEquals(0, c.startOffset(0)); assertEquals(c.content.text.length, c.endOffset(c.pageCount - 1))
+            for (i in 1 until c.pageCount) assertEquals(c.endOffset(i - 1), c.startOffset(i))
+            for (i in 0 until c.pageCount) { assertEquals(i, c.pageOf(c.startOffset(i))); assertEquals(i, c.pageOf(c.endOffset(i) - 1)) }
+        }
+        p.close()
+    }
+
+    @Test fun nightTocAndJump() {
+        val a = reader(import().id)
+        a.touch(0.5f); a.tap(R.id.btn_night); assertTrue(Prefs.get(app).night); shot(a, "7-night")
+        a.tap(R.id.btn_toc); main.idleFor(400, TimeUnit.MILLISECONDS); shot(a, "8-toc")
+        val l = a.findViewById<ListView>(R.id.toc_list)
+        l.performItemClick(l, 5, 5); settle()
+        assertEquals(5, a.view.chapter); assertFalse(shown(a, R.id.toc))
+    }
+
+    /** 真实系统会自动回调“引擎就绪”，模拟的引擎要手动触发 */
+    private fun engineReady(): TextToSpeech {
+        settle { ShadowTextToSpeech.getLastTextToSpeechInstance() != null && Listening.active }
+        return ShadowTextToSpeech.getLastTextToSpeechInstance().also { shadowOf(it).onInitListener.onInit(TextToSpeech.SUCCESS); main.idle() }
+    }
+
+    @Test fun readsAloudAcrossChapters() {
+        val m = import()
+        val a = reader(m.id)
+        a.touch(0.9f)
+        a.touch(0.5f); a.tap(R.id.btn_listen)
+        startService()
+        val tts = shadowOf(engineReady())
+        // 模拟引擎瞬间读完一句，所以会一路读到全书结束后自动停止
+        settle { !Listening.active }
+        val spoken = tts.spokenTextList
+        val b = store.open(m.id)!!
+        val want = (1..12).flatMap { c -> b.load(c).let { t -> t.sentences.map { t.text.substring(it.start, it.end) } } }
+        assertEquals("第1章 旧书店", spoken[0])
+        assertEquals("一句不漏、不重复、顺序正确", want, spoken.toList())
+        assertFalse(Listening.active)
+        assertEquals(12, store.progress(m.id)!!.chapter)
+    }
+
+    @Test fun pauseSkipAndSleepTimer() {
+        val m = import()
+        val a = reader(m.id)
+        a.touch(0.9f); a.touch(0.5f); a.tap(R.id.btn_listen)
+        startService(); settle { Listening.end > 0 } // 引擎还没就绪，停在第一句
+        assertTrue(Listening.playing)
+        val s = service!!.get()
+        s.pause(); assertFalse(Listening.playing); assertTrue(Listening.active)
+        val first = Listening.start
+        s.skip(1); assertTrue(Listening.start > first); s.skip(-1); assertEquals(first, Listening.start)
+        s.skip(-1); settle { Listening.chapter == 0 }; assertEquals(0, Listening.chapter)
+        s.skip(1); s.skip(1); settle { Listening.chapter == 1 }; assertEquals(1, Listening.chapter)
+        s.play(); assertTrue(Listening.playing)
+
+        val chips = a.findViewById<LinearLayout>(R.id.timers)
+        fun chip(label: String) = (0 until chips.childCount).map { chips.getChildAt(it) as TextView }.first { it.text == label }
+        chip("30分钟").performClick(); settle()
+        assertTrue(chip("30分钟").isSelected); assertFalse(chip("不限").isSelected)
+        main.idleFor(1, TimeUnit.SECONDS); shot(a, "9-listen")
+        assertTrue(a.findViewById<TextView>(R.id.timer_state).text.contains("后停止"))
+        assertEquals(1, app.getSystemService(NotificationManager::class.java).activeNotifications.size)
+        main.idleFor(28, TimeUnit.MINUTES); assertTrue(Listening.active)
+        Listening.setTimer(0); main.idleFor(5, TimeUnit.MINUTES); assertTrue("取消后不应停止", Listening.active)
+        Listening.setTimer(15); main.idleFor(16, TimeUnit.MINUTES)
+        assertFalse("到点应停止", Listening.active); assertEquals(0L, Listening.timerAt)
+        assertTrue(shadowOf(s).isStoppedBySelf)
+    }
+
+    @Test fun stopsAtChapterEnd() {
+        val m = import()
+        Listening.play(app, m.id, 3, 0); startService(); settle { Listening.end > 0 }
+        Listening.setStopAtChapterEnd()
+        val tts = shadowOf(engineReady())
+        settle { !Listening.active }
+        val spoken = tts.spokenTextList
+        assertEquals("第3章 渡口", spoken.first()); assertEquals("没有人回答。", spoken.last())
+        assertEquals(store.open(m.id)!!.load(3).sentences.size, spoken.size)
+        assertFalse(Listening.active); assertEquals(3, store.progress(m.id)!!.chapter)
+    }
+
+    @Test fun importsFontAndRejectsJunk() {
+        val p = Prefs.get(app)
+        assertFalse(p.importFont(file("x.ttf", "不是字体".toByteArray()))); assertEquals(Prefs.FONT_SYSTEM, p.font)
+    }
+
+    @Test fun missingChineseVoiceIsReported() {
+        ShadowTextToSpeech.reset()
+        val errors = ArrayList<Listening.Error>()
+        val l = object : Listening.Listener { override fun onListeningChanged() {}; override fun onListeningError(e: Listening.Error) { errors.add(e) } }
+        Listening.add(l)
+        Listening.play(app, import().id, 1, 0); startService(); engineReady(); settle { errors.isNotEmpty() }
+        Listening.remove(l)
+        assertEquals(listOf(Listening.Error.NO_CHINESE), errors); assertFalse(Listening.playing)
+    }
+}
