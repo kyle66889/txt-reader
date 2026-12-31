@@ -42,6 +42,7 @@ class TtsService : Service() {
     private var gen = 0
     private var loadGen = 0
     private var errors = 0
+    private var lastEvent = 0L
     private var resumeOnFocus = false
     private var closed = false
 
@@ -174,6 +175,35 @@ class TtsService : Service() {
 
     // ---- 朗读 ----
 
+    /**
+     * 引擎进程崩溃或被系统回收时不会有任何回调，朗读会静默卡住。
+     * 所以定期检查：该出声却没动静，就重新连接引擎，从当前句继续。
+     */
+    private fun watch() {
+        lastEvent = SystemClock.uptimeMillis()
+        main.removeCallbacks(watchdog)
+        main.postDelayed(watchdog, WATCH_MS)
+    }
+
+    private val watchdog = object : Runnable {
+        override fun run() {
+            if (!wantPlay || closed) return
+            main.postDelayed(this, WATCH_MS)
+            val quiet = SystemClock.uptimeMillis() - lastEvent
+            val engine = tts
+            when {
+                text == null || engine == null -> Unit
+                !ttsReady -> if (quiet > 20_000) { dropTts(); pause(); Listening.fail(Listening.Error.NO_ENGINE) }
+                quiet > 5_000 && !engine.isSpeaking -> {
+                    dropTts()
+                    if (++errors >= 3) { pause(); Listening.fail(Listening.Error.FAILED) } else startSpeaking()
+                }
+            }
+        }
+    }
+
+    private fun dropTts() { ttsToken++; tts?.shutdown(); tts = null; ttsReady = false }
+
     private fun halt() {
         gen++
         tts?.stop()
@@ -189,6 +219,7 @@ class TtsService : Service() {
         engine.setAudioAttributes(ATTRS)
         if (!selectVoice(engine)) { pause(); Listening.fail(Listening.Error.NO_CHINESE); return }
         queued = sentence
+        watch()
         Silence.start()
         publish()
         if (text!!.sentences.isEmpty()) loadChapter(chapter + 1) else fill()
@@ -201,6 +232,7 @@ class TtsService : Service() {
         ttsReady = false
         ttsEngine = prefs.engine
         val token = ++ttsToken
+        watch()
         // 某些引擎会在构造函数返回之前回调，所以一律转到主线程队列里处理
         tts = TextToSpeech(this, { status ->
             main.post {
@@ -210,7 +242,7 @@ class TtsService : Service() {
                     tts?.setOnUtteranceProgressListener(progress)
                     if (wantPlay && text != null) startSpeaking()
                 } else {
-                    tts?.shutdown(); tts = null
+                    dropTts()
                     pause()
                     Listening.fail(Listening.Error.NO_ENGINE)
                 }
@@ -236,7 +268,7 @@ class TtsService : Service() {
             val s = SentenceSplitter.speakable(t.text, t.sentences[queued])
             if (engine.speak(s, TextToSpeech.QUEUE_ADD, null, "$gen/$queued") != TextToSpeech.SUCCESS) {
                 // 引擎进程被系统回收时会走到这里：重连一次，再失败才报错
-                if (errors++ < 2) { tts?.shutdown(); tts = null; startSpeaking() }
+                if (errors++ < 2) { dropTts(); startSpeaking() }
                 else { pause(); Listening.fail(Listening.Error.FAILED) }
                 return
             }
@@ -247,7 +279,7 @@ class TtsService : Service() {
     private val progress = object : UtteranceProgressListener() {
         private fun on(id: String?, block: (Int) -> Unit) {
             val (g, i) = id?.split("/")?.map { it.toInt() } ?: return
-            main.post { if (g == gen && wantPlay && !closed) block(i) }
+            main.post { if (g == gen && wantPlay && !closed) { lastEvent = SystemClock.uptimeMillis(); block(i) } }
         }
 
         override fun onStart(id: String?) = on(id) {
@@ -408,6 +440,7 @@ class TtsService : Service() {
         const val STOP = "stop"
         private const val CHANNEL = "tts"
         private const val NOTIFICATION = 1
+        private const val WATCH_MS = 3_000L
         private val ATTRS: AudioAttributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
         var instance: TtsService? = null
             private set
