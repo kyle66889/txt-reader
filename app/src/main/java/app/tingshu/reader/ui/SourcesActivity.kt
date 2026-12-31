@@ -110,7 +110,7 @@ class SourcesActivity : Activity() {
         val keys = shown.map { it.key }
         val busy = AlertDialog.Builder(this).setTitle("正在检测书源").setMessage("0/${keys.size}").setCancelable(false).setNegativeButton("停止") { _, _ -> cancelled = true }.show()
         io.execute {
-            val ok = store.check(keys, { cancelled }) { n -> main.post { if (!isDestroyed) busy.setMessage(if (n < keys.size) "$n/${keys.size}" else "正在复查连不上的…") } }
+            val ok = store.check(keys, { cancelled }) { n, total, again -> main.post { if (!isDestroyed) busy.setMessage(if (again) "复查连不上的 $n/$total" else "$n/$total") } }
             main.post {
                 if (isDestroyed) return@post
                 busy.dismiss()

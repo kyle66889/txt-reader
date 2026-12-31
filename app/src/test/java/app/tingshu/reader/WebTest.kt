@@ -292,7 +292,7 @@ class WebTest {
     @Test fun offlinePhoneDoesNotMarkSourcesDead() {
         sources.import(parse(site.source("甲"), site.source("乙", id = "/b")))
         site.down = true
-        assertFalse(sources.check(sources.list().map { it.key }, { false }) {})
+        assertFalse(sources.check(sources.list().map { it.key }, { false }) { _, _, _ -> })
         assertTrue(sources.list().all { it.state == SourceState.UNKNOWN })
     }
 

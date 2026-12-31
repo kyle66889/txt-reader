@@ -100,8 +100,8 @@ class SourceClient(val source: BookSource, private val timeout: Int = 15_000, pr
 
     private fun load(url: String): Response = send(Request.parse(url, headers))
 
-    fun search(key: String, page: Int = 1): List<WebResult> {
-        val vars = HashMap<String, String>()
+    /** 搜索请求的网址（可能带 ,{选项}） */
+    fun searchUrl(key: String, page: Int = 1, vars: MutableMap<String, String> = HashMap()): String {
         val sc = scope(vars, mapOf("key" to key, "page" to page))
         var u = source.searchUrl
         val rules = Rules("", source.base, sc)
@@ -111,7 +111,12 @@ class SourceClient(val source: BookSource, private val timeout: Int = 15_000, pr
         }
         u = PAGES.replace(u) { m -> m.groupValues[1].split(",").let { it[(page - 1).coerceIn(0, it.size - 1)].trim() } }
         u = rules.template(u).replace("searchKey", key).replace("searchPage", page.toString())
-        val r = load(Rules.resolve(source.base, u))
+        return Rules.resolve(source.base, u)
+    }
+
+    fun search(key: String, page: Int = 1): List<WebResult> {
+        val vars = HashMap<String, String>()
+        val r = load(searchUrl(key, page, vars))
         val rule = source.rules("ruleSearch")
         val sc2 = scope(vars, mapOf("key" to key, "page" to page, "src" to r.body()))
         val items = listOf(Rules(r.body(), r.url, sc2), rule["bookList"].orEmpty())

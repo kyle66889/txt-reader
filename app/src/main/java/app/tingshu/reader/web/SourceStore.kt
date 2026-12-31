@@ -83,21 +83,21 @@ class SourceStore private constructor(context: Context) : SQLiteOpenHelper(conte
      * 逐个试搜，把连不上的标出来。没连上的会用更长时间再试一次；
      * 如果一个都连不上，多半是手机自己没网，这时不改动任何标记，返回 false。
      */
-    fun check(keys: List<String>, cancelled: () -> Boolean, progress: (Int) -> Unit): Boolean {
+    fun check(keys: List<String>, cancelled: () -> Boolean, progress: (done: Int, total: Int, again: Boolean) -> Unit): Boolean {
         val results = java.util.concurrent.ConcurrentHashMap<String, Pair<SourceState, String>>()
-        val done = AtomicInteger()
-        fun run(list: List<String>, threads: Int, timeout: Int, count: Boolean) {
+        fun run(list: List<String>, timeout: Int, again: Boolean) {
             if (list.isEmpty()) return
-            val pool = Executors.newFixedThreadPool(minOf(threads, list.size))
+            val done = AtomicInteger()
+            val pool = Executors.newFixedThreadPool(minOf(32, list.size))
             for (k in list) pool.execute {
                 if (!cancelled()) get(k)?.let { results[k] = probe(it, timeout) }
-                if (count) progress(done.incrementAndGet())
+                progress(done.incrementAndGet(), list.size, again)
             }
             pool.shutdown()
             while (!pool.awaitTermination(300, TimeUnit.MILLISECONDS)) if (cancelled()) { pool.shutdownNow(); return }
         }
-        run(keys, 32, 8_000, true)
-        if (!cancelled()) run(results.filterValues { it.first == SourceState.DEAD }.keys.toList(), 12, 15_000, false)
+        run(keys, 8_000, false)
+        if (!cancelled()) run(results.filterValues { it.first == SourceState.DEAD }.keys.toList(), 12_000, true)
         // 中途取消时可能是被打断才失败的，所以只保留确定连上了的结果
         val sure = if (cancelled()) results.filterValues { it.first != SourceState.DEAD } else results
         if (!cancelled() && sure.isNotEmpty() && sure.values.all { it.first == SourceState.DEAD }) return false
@@ -114,7 +114,12 @@ class SourceStore private constructor(context: Context) : SQLiteOpenHelper(conte
             null
         } catch (e: Throwable) { e }
         if (error is HttpException) return if (error.code in listOf(404, 410) || error.code >= 500) home(s, timeout, "搜索页返回错误 ${error.code}") else SourceState.EMPTY to error.message!!
-        if (error is IOException) return home(s, timeout, "搜索页连不上")
+        if (error is IOException) {
+            // 搜索页和首页在同一个网站时，连不上就不必再等首页超时一次
+            val url = runCatching { SourceClient(s, timeout).searchUrl(word) }.getOrNull()
+            val unreachable = error is java.net.SocketException || error is java.net.SocketTimeoutException || error is java.net.UnknownHostException
+            return if (unreachable && url != null && Rules.host(url) == Rules.host(s.base)) SourceState.DEAD to reason(error) else home(s, timeout, "搜索页连不上")
+        }
         return SourceState.EMPTY to ((error as? RuleException)?.message ?: if (error == null) "试搜没有结果" else "规则出错")
     }
 
@@ -124,8 +129,10 @@ class SourceStore private constructor(context: Context) : SQLiteOpenHelper(conte
     } catch (e: HttpException) {
         if (e.code in listOf(404, 410) || e.code >= 500) SourceState.DEAD to e.message!! else SourceState.EMPTY to why
     } catch (e: Exception) {
-        SourceState.DEAD to when (e) { is java.net.UnknownHostException -> "域名已失效"; is java.net.SocketTimeoutException -> "连接超时"; is javax.net.ssl.SSLException -> "安全证书有问题"; else -> "无法连接" }
+        SourceState.DEAD to reason(e)
     }
+
+    private fun reason(e: Exception) = when (e) { is java.net.UnknownHostException -> "域名已失效"; is java.net.SocketTimeoutException -> "连接超时"; is javax.net.ssl.SSLException -> "安全证书有问题"; else -> "无法连接" }
 
     companion object {
         @Volatile private var instance: SourceStore? = null
