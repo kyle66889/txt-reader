@@ -41,11 +41,11 @@ class TtsService : Service() {
     private var wantPlay = false
     /** 每次重新开始朗读都加一，用来丢弃旧队列迟到的回调 */
     private var gen = 0
-    private var loadGen = 0
+    @Volatile private var loadGen = 0
     private var errors = 0
     private var lastEvent = 0L
     private var resumeOnFocus = false
-    private var closed = false
+    @Volatile private var closed = false
 
     private val focus by lazy {
         AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setAudioAttributes(ATTRS).setWillPauseWhenDucked(true)
@@ -110,11 +110,12 @@ class TtsService : Service() {
         val g = ++loadGen
         io.execute {
             val b = book?.takeIf { it.meta.id == id } ?: store.open(id)
-            val t = b?.let { runCatching { it.load(ch) }.getOrNull() }
+            val t = b?.let { read(it, ch) { g == loadGen && !closed } }
             main.post {
                 if (g != loadGen || closed) return@post
-                if (b == null || t == null) { Listening.fail(Listening.Error.FAILED); shutdown(); return@post }
+                if (b == null || t == null) { Listening.fail(if (b?.meta?.web == true) Listening.Error.NETWORK else Listening.Error.FAILED); shutdown(); return@post }
                 book = b; text = t; chapter = ch
+                b.ahead(ch + 1)
                 sentence = t.sentenceFrom(offset, limit)
                 publish()
                 if (wantPlay) play()
@@ -326,6 +327,17 @@ class TtsService : Service() {
         }
     }
 
+    /** 联网的书偶尔断网，隔一会儿重试几次再放弃 */
+    private fun read(b: Book, index: Int, wanted: () -> Boolean): ChapterText? {
+        for (wait in longArrayOf(0, 3_000, 10_000, 30_000)) {
+            if (wait > 0 && !b.meta.web) return null
+            val until = SystemClock.elapsedRealtime() + wait
+            do { if (!wanted()) return null; if (wait > 0) Thread.sleep(300) } while (SystemClock.elapsedRealtime() < until)
+            runCatching { b.load(index) }.onSuccess { return it }
+        }
+        return null
+    }
+
     private fun loadChapter(index: Int, last: Boolean = false) {
         val b = book ?: return
         if (index < 0) { sentence = 0; restart(); return }
@@ -333,11 +345,12 @@ class TtsService : Service() {
         halt()
         val g = ++loadGen
         io.execute {
-            val t = runCatching { b.load(index) }.getOrNull()
+            val t = read(b, index) { g == loadGen && !closed }
             main.post {
                 if (g != loadGen || closed) return@post
-                if (t == null) { Listening.fail(Listening.Error.FAILED); shutdown(); return@post }
+                if (t == null) { Listening.fail(if (b.meta.web) Listening.Error.NETWORK else Listening.Error.FAILED); shutdown(); return@post }
                 chapter = index; text = t
+                b.ahead(index + 1)
                 sentence = if (last) (t.sentences.size - 1).coerceAtLeast(0) else 0
                 restart()
             }

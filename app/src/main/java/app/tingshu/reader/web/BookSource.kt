@@ -1,0 +1,240 @@
+package app.tingshu.reader.web
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.json.JSONTokener
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Element
+import org.jsoup.nodes.Node
+import org.jsoup.nodes.TextNode
+import org.jsoup.select.NodeVisitor
+import java.io.IOException
+import java.security.MessageDigest
+
+/** 一个 Legado（3.0 格式）书源 */
+class BookSource(val json: JSONObject) {
+    val url: String = json.optString("bookSourceUrl").trim()
+    val name: String = json.optString("bookSourceName").trim().ifEmpty { url }
+    val group: String = json.optString("bookSourceGroup").trim().let { if (it == "null") "" else it }
+    val updated: Long = json.optLong("lastUpdateTime")
+    val searchUrl: String = json.optString("searchUrl").trim().let { if (it == "null") "" else it }
+    val base: String get() = url.substringBefore("#").trim()
+
+    /** 网址相同就是同一个书源 */
+    val key: String = normalize(url)
+    /** 有人在网址后加 #备注 重复发布同一份规则，按“网站 + 规则”也能认出来 */
+    val fingerprint: String = MessageDigest.getInstance("SHA-1")
+        .digest((normalize(base) + searchUrl + listOf("ruleSearch", "ruleToc", "ruleContent").joinToString { k -> rules(k).entries.sortedBy { it.key }.joinToString() }).toByteArray())
+        .joinToString("") { "%02x".format(it) }
+
+    fun rules(part: String): Map<String, String> {
+        val o = json.opt(part).let { v -> v as? JSONObject ?: (v as? String)?.let { runCatching { JSONObject(it) }.getOrNull() } } ?: return emptyMap()
+        return o.keys().asSequence().filter { !o.isNull(it) }.associateWith { o.optString(it) }.filterValues { it.isNotBlank() }
+    }
+
+    fun string(k: String): String? = if (json.isNull(k)) null else json.optString(k).takeIf { it.isNotBlank() }
+
+    /** 不能用的原因；null 表示可以导入 */
+    val unsupported: String? get() = when {
+        json.optInt("bookSourceType") != 0 -> "不是文字小说"
+        url.isEmpty() || !base.startsWith("http", true) -> "没有网址"
+        searchUrl.isEmpty() || rules("ruleSearch")["bookList"] == null -> "不支持搜索"
+        rules("ruleToc")["chapterList"] == null || rules("ruleContent")["content"] == null -> "缺少目录或正文规则"
+        else -> null
+    }
+
+    companion object {
+        fun normalize(u: String) = u.trim().trimEnd('/').lowercase().replace(Regex("^https?://"), "").removePrefix("www.").replace("/#", "#")
+
+        /** 解析导入内容：单个书源、书源数组，或 {"sourceUrls":[…]}（通过 [fetch] 继续下载） */
+        fun parse(text: String, depth: Int = 0, fetch: (String) -> String): List<BookSource> {
+            val v = runCatching { JSONTokener(text.trim().removePrefix("\uFEFF")).nextValue() }.getOrNull()
+            return when (v) {
+                is JSONArray -> (0 until v.length()).mapNotNull { v.optJSONObject(it) }.map { BookSource(it) }
+                is JSONObject -> v.optJSONArray("sourceUrls")?.takeIf { depth < 2 }?.let { a -> (0 until minOf(a.length(), 20)).flatMap { parse(fetch(a.getString(it)), depth + 1, fetch) } }
+                    ?: listOf(BookSource(v))
+                else -> throw IOException("内容不是书源 JSON")
+            }.also { l -> if (l.none { it.json.has("bookSourceUrl") }) throw IOException("里面没有找到书源") }
+        }
+
+        /** 分享链接 legado://…?src=网址 里取出真正的网址 */
+        fun link(s: String): String {
+            val t = s.trim()
+            if (!t.startsWith("legado://", true) && !t.startsWith("yuedu://", true)) return t
+            return java.net.URLDecoder.decode(t.substringAfter("src=", ""), "UTF-8")
+        }
+    }
+}
+
+data class WebResult(val name: String, val author: String, val bookUrl: String, val intro: String, val latest: String, val kind: String, val source: BookSource, val vars: Map<String, String>)
+data class WebChapter(val title: String, val url: String, val vip: Boolean)
+class WebInfo(val name: String, val author: String, val intro: String, val chapters: List<WebChapter>, val vars: Map<String, String>)
+
+/** 用一个书源完成搜索、取目录、取正文 */
+class SourceClient(val source: BookSource, private val timeout: Int = 15_000, private val fetch: (Request, Int, Boolean) -> Response = Http::fetch) {
+    private val headers: Map<String, String> by lazy {
+        val h = source.string("header") ?: return@lazy emptyMap()
+        val t = h.trim()
+        Request.headers(if (t.startsWith("@js:", true) || t.startsWith("<js>", true)) Rules.text(runCatching { Rules("", source.base, scope()).string(t) }.getOrDefault("")) else t)
+    }
+    // 取请求头的脚本本身不能再依赖请求头
+    private val js: Js by lazy { Js(source.string("jsLib"), { r, follow -> send(r, follow) }, emptyMap()) }
+
+    private val gap: Long = source.string("concurrentRate")?.let { r ->
+        val p = r.split("/").mapNotNull { it.trim().toLongOrNull() }
+        if (p.size == 2 && p[0] > 0) p[1] / p[0] else p.firstOrNull()
+    }?.coerceIn(0, 10_000) ?: 0
+    private var last = 0L
+
+    private fun send(r: Request, follow: Boolean = true): Response {
+        if (gap > 0) synchronized(this) {
+            val wait = last + gap - System.currentTimeMillis()
+            if (wait > 0) Thread.sleep(wait)
+            last = System.currentTimeMillis()
+        }
+        return fetch(r, timeout, follow)
+    }
+
+    internal fun scope(vars: MutableMap<String, String> = HashMap(), extra: Map<String, Any?> = emptyMap()) = Rules.Scope(js, vars,
+        mapOf("source" to SourceBridge(source), "src" to "", "book" to emptyMap<String, Any>()) + extra)
+
+    private fun load(url: String): Response = send(Request.parse(url, headers))
+
+    fun search(key: String, page: Int = 1): List<WebResult> {
+        val vars = HashMap<String, String>()
+        val sc = scope(vars, mapOf("key" to key, "page" to page))
+        var u = source.searchUrl
+        val rules = Rules("", source.base, sc)
+        // 网址本身可以由脚本生成
+        for ((isJs, body) in Rules.steps(u).let { s -> if (s.any { it.first }) s.also { u = "" } else emptyList() }) {
+            u = if (isJs) Rules.text(rules.js(body, u)) else body.replace("@result", u)
+        }
+        u = PAGES.replace(u) { m -> m.groupValues[1].split(",").let { it[(page - 1).coerceIn(0, it.size - 1)].trim() } }
+        u = rules.template(u).replace("searchKey", key).replace("searchPage", page.toString())
+        val r = load(Rules.resolve(source.base, u))
+        val rule = source.rules("ruleSearch")
+        val sc2 = scope(vars, mapOf("key" to key, "page" to page, "src" to r.body()))
+        val items = listOf(Rules(r.body(), r.url, sc2), rule["bookList"].orEmpty())
+        val (reverse, list) = direction(items[1] as String)
+        val found = (items[0] as Rules).list(list).take(60).mapNotNull { item ->
+            // 每本书的 @put 变量各自独立
+            val own = HashMap(vars)
+            val x = Rules(item, r.url, scope(own, mapOf("key" to key, "page" to page, "src" to r.body())))
+            val name = clean(x.string(rule["name"]))
+            if (name.isEmpty()) return@mapNotNull null
+            fun soft(k: String) = runCatching { clean(x.string(rule[k])) }.getOrDefault("") // 次要信息取不到不影响使用
+            WebResult(name, author(soft("author")), x.url(rule["bookUrl"]).ifEmpty { r.url }, soft("intro"), soft("lastChapter"), soft("kind").replace('\n', ' '), source, own)
+        }
+        if (found.isEmpty()) {
+            // 只有一个结果时，有些网站直接跳到书的页面
+            val pattern = source.string("bookUrlPattern")
+            if (pattern != null && runCatching { Regex(pattern).matches(r.url) }.getOrDefault(false)) {
+                val x = Rules(r.body(), r.url, sc2)
+                val info = source.rules("ruleBookInfo")
+                val name = clean(x.string(info["name"]))
+                if (name.isNotEmpty()) return listOf(WebResult(name, author(clean(x.string(info["author"]))), r.url, clean(x.string(info["intro"])), "", "", source, vars))
+            }
+        }
+        return if (reverse) found.reversed() else found
+    }
+
+    fun info(b: WebResult): WebInfo = info(b.bookUrl, b.name, b.author, b.intro, b.vars)
+
+    fun info(bookUrl: String, name: String, author: String, intro: String, known: Map<String, String>): WebInfo {
+        val vars = HashMap(known)
+        val book = mapOf("name" to name, "author" to author, "bookUrl" to bookUrl, "intro" to intro)
+        val r = load(bookUrl)
+        val sc = scope(vars, mapOf("src" to r.body(), "book" to book))
+        val rule = source.rules("ruleBookInfo")
+        var x = Rules(r.body(), r.url, sc)
+        rule["init"]?.let { init -> x.list(init).firstOrNull()?.let { x = x.on(it) } }
+        fun soft(k: String) = runCatching { clean(x.string(rule[k])) }.getOrDefault("")
+        val n = name.ifEmpty { soft("name") }
+        val toc = rule["tocUrl"]?.let { x.url(it) }.orEmpty().ifEmpty { bookUrl }
+        val chapters = toc(if (toc == bookUrl || toc == r.url) r else load(toc), vars, book + ("tocUrl" to toc))
+        if (chapters.isEmpty()) throw RuleException("没有取到目录")
+        return WebInfo(n, author.ifEmpty { author(soft("author")) }, soft("intro").ifEmpty { intro }, chapters, vars)
+    }
+
+    private fun toc(first: Response, vars: MutableMap<String, String>, book: Map<String, Any?>): List<WebChapter> {
+        val rule = source.rules("ruleToc")
+        val (reverse, listRule) = direction(rule["chapterList"].orEmpty())
+        val seen = hashSetOf(first.url)
+        val queue = ArrayDeque<String>()
+        val out = ArrayList<WebChapter>()
+        var r: Response? = first
+        var pages = 0
+        while (r != null && pages++ < 300) {
+            if (Thread.interrupted()) throw InterruptedException()
+            val sc = scope(vars, mapOf("src" to r.body(), "book" to book))
+            val x = Rules(r.body(), r.url, sc)
+            for (item in x.list(listRule)) {
+                val c = x.on(item)
+                val title = clean(c.string(rule["chapterName"])).replace('\n', ' ')
+                val url = c.url(rule["chapterUrl"])
+                val volume = yes(c.string(rule["isVolume"]))
+                if (title.isEmpty() || volume || url.isEmpty()) continue // 分卷标题没有正文
+                out.add(WebChapter(title, url, yes(c.string(rule["isVip"])) && !yes(c.string(rule["isPay"]))))
+            }
+            rule["nextTocUrl"]?.let { n -> x.urls(n).forEach { if (seen.add(it)) queue.add(it) } }
+            r = null
+            while (r == null && queue.isNotEmpty()) load(queue.removeFirst()).let { if (it.url !in seen || it.url != first.url) r = it }
+        }
+        // 网页顶部常有几条“最新章节”，和正式目录重复；保留后面出现的那一条
+        val ordered = if (reverse) out.reversed() else out
+        return ordered.reversed().distinctBy { it.url }.reversed()
+    }
+
+    fun content(book: Map<String, Any?>, vars: Map<String, String>, c: WebChapter, next: String?): String {
+        val rule = source.rules("ruleContent")
+        val v = HashMap(vars)
+        val seen = HashSet<String>()
+        val out = StringBuilder()
+        var url: String? = c.url
+        val queue = ArrayDeque<String>()
+        var pages = 0
+        while (url != null && pages++ < 60) {
+            if (!seen.add(url)) { url = queue.removeFirstOrNull(); continue }
+            val r = load(url)
+            val sc = scope(v, mapOf("src" to r.body(), "book" to book, "chapter" to mapOf("title" to c.title, "url" to c.url), "title" to c.title, "nextChapterUrl" to next))
+            val x = Rules(r.body(), r.url, sc)
+            if (out.isNotEmpty()) out.append('\n')
+            out.append(WebText.plain(x.string(rule["content"])))
+            rule["nextContentUrl"]?.let { n -> x.urls(n).forEach { if (it != next && it !in seen) queue.add(it) } }
+            url = queue.removeFirstOrNull()
+        }
+        var text = out.toString()
+        rule["replaceRegex"]?.let { text = Rules(text, c.url, scope(v)).string(if (it.startsWith("##") || it.startsWith("@js:") || it.startsWith("<js>")) it else "##$it") }
+        text = text.trim()
+        if (text.isEmpty()) throw RuleException(if (c.vip) "这是付费章节，请到原网站阅读" else "没有取到正文")
+        return text
+    }
+
+    private fun direction(rule: String) = if (rule.startsWith("-")) true to rule.drop(1) else false to rule.removePrefix("+")
+    private fun yes(s: String) = s.trim().let { it.isNotEmpty() && it != "0" && it != "null" && !it.equals("false", true) && it != "否" }
+    private fun clean(s: String) = WebText.plain(s).trim().let { if (it == "null") "" else it }
+    private fun author(s: String) = s.replace(Regex("^\\s*作\\s*者\\s*[:：]?\\s*"), "").replace(Regex("\\s+著$"), "").trim()
+
+    private companion object { val PAGES = Regex("<([^<>]*,[^<>]*)>") }
+}
+
+object WebText {
+    private val TAG = Regex("<[a-zA-Z/!][^>]*>")
+    private val BLOCK = setOf("p", "div", "br", "li", "h1", "h2", "h3", "h4", "tr", "section", "article", "dd", "dt")
+
+    /** 网页片段转纯文本，保留分段 */
+    fun plain(s: String): String {
+        if ('<' !in s && '&' !in s) return s
+        if (!TAG.containsMatchIn(s) && !Regex("&#?\\w+;").containsMatchIn(s)) return s
+        val sb = StringBuilder()
+        val html = TAG.containsMatchIn(s)
+        // 没有标签时换行有意义；有标签时也保留，正文里常见 \n 和 <br> 混用
+        val doc = Jsoup.parseBodyFragment(s)
+        doc.select("script, style, head, img, svg").remove()
+        doc.body().traverse(object : NodeVisitor {
+            override fun head(node: Node, depth: Int) { if (node is TextNode) sb.append(node.wholeText) else if (html && node is Element && node.normalName() in BLOCK) sb.append('\n') }
+            override fun tail(node: Node, depth: Int) { if (node is Element && node.normalName() != "br" && node.normalName() in BLOCK) sb.append('\n') }
+        })
+        return sb.toString().replace('\u00A0', ' ').replace(Regex("[ \\t]*\\n\\s*"), "\n").trim()
+    }
+}

@@ -5,3 +5,17 @@
 -dontwarn org.tukaani.xz.**
 -dontwarn com.github.luben.zstd.**
 -dontwarn org.brotli.dec.**
+# 书源脚本按名字调用这些方法
+-keep class app.tingshu.reader.web.JavaBridge { public *; }
+-keep class app.tingshu.reader.web.ScriptResponse { public *; }
+-keep class app.tingshu.reader.web.SourceBridge { public *; }
+-keep class app.tingshu.reader.web.CookieBridge { public *; }
+-keep class app.tingshu.reader.web.CacheBridge { public *; }
+-keep class app.tingshu.reader.web.JsoupBridge { public *; }
+-keep class org.jsoup.Jsoup { public *; }
+-keep class org.jsoup.nodes.** { public *; }
+-keep class org.jsoup.select.** { public *; }
+-keep class org.mozilla.javascript.** { *; }
+-dontwarn org.mozilla.javascript.**
+-dontwarn org.jspecify.annotations.**
+-dontwarn com.google.re2j.**

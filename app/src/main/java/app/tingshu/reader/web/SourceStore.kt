@@ -1,0 +1,134 @@
+package app.tingshu.reader.web
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+/** 书源的检测结果 */
+enum class SourceState(val label: String) { UNKNOWN("未检测"), OK("正常"), EMPTY("搜不到书"), DEAD("打不开") }
+
+class SourceRow(val key: String, val name: String, val group: String, val url: String, val state: SourceState, val note: String)
+
+/** 用户导入的书源。应用本身不带任何书源 */
+class SourceStore private constructor(context: Context) : SQLiteOpenHelper(context, "sources.db", null, 1) {
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE source (key TEXT PRIMARY KEY, print TEXT, name TEXT, grp TEXT, url TEXT, updated INTEGER, state INTEGER DEFAULT 0, note TEXT DEFAULT '', json TEXT)")
+        db.execSQL("CREATE INDEX print ON source(print)")
+    }
+    override fun onUpgrade(db: SQLiteDatabase, a: Int, b: Int) = Unit
+
+    class Imported(val added: Int, val updated: Int, val duplicates: Int, val skipped: Map<String, Int>)
+
+    /** 网址相同，或同一网站、同样规则的，都算重复，不再添加；只有对方更新时间更晚时才用新规则替换旧的 */
+    @Synchronized fun import(list: List<BookSource>): Imported {
+        val db = writableDatabase
+        val have = HashMap<String, Long>()
+        val prints = HashSet<String>()
+        db.rawQuery("SELECT key, updated, print FROM source", null).use { while (it.moveToNext()) { have[it.getString(0)] = it.getLong(1); prints.add(it.getString(2)) } }
+        var same = 0
+        val added = HashSet<String>(); val updated = HashSet<String>()
+        val skipped = LinkedHashMap<String, Int>()
+        db.beginTransaction()
+        try {
+            for (s in list) {
+                val json = s.json.toString()
+                val why = s.unsupported ?: if (json.length > 500_000) "内容太大" else null
+                if (why != null) { skipped[why] = (skipped[why] ?: 0) + 1; continue }
+                val old = have[s.key]
+                if (old != null && s.updated <= old || old == null && s.fingerprint in prints) { same++; continue }
+                db.insertWithOnConflict("source", null, ContentValues().apply {
+                    put("key", s.key); put("print", s.fingerprint); put("name", s.name); put("grp", s.group); put("url", s.url); put("updated", s.updated); put("json", json)
+                }, SQLiteDatabase.CONFLICT_REPLACE)
+                // 同一批里重复的，留下最新的一份，仍然算重复
+                if (old == null) added.add(s.key) else if (s.key in added || !updated.add(s.key)) same++
+                have[s.key] = s.updated; prints.add(s.fingerprint)
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        return Imported(added.size, updated.size, same, skipped)
+    }
+
+    fun list(): List<SourceRow> = readableDatabase.rawQuery("SELECT key, name, grp, url, state, note FROM source ORDER BY rowid", null).use { c ->
+        ArrayList<SourceRow>().also { while (c.moveToNext()) it.add(SourceRow(c.getString(0), c.getString(1), c.getString(2), c.getString(3), SourceState.entries[c.getInt(4)], c.getString(5).orEmpty())) }
+    }
+
+    fun get(key: String): BookSource? = readableDatabase.rawQuery("SELECT json FROM source WHERE key = ?", arrayOf(key)).use { if (it.moveToFirst()) BookSource(JSONObject(it.getString(0))) else null }
+
+    /** 搜索时用的书源：检测过打不开的不用，已知正常的排前面 */
+    fun searchable(): List<String> = readableDatabase.rawQuery("SELECT key FROM source WHERE state != ${SourceState.DEAD.ordinal} ORDER BY CASE state WHEN 1 THEN 0 WHEN 0 THEN 1 ELSE 2 END, rowid", null)
+        .use { c -> ArrayList<String>().also { while (c.moveToNext()) it.add(c.getString(0)) } }
+
+    @Synchronized fun delete(keys: Collection<String>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try { keys.forEach { db.delete("source", "key = ?", arrayOf(it)) }; db.setTransactionSuccessful() } finally { db.endTransaction() }
+    }
+
+    @Synchronized private fun mark(results: Map<String, Pair<SourceState, String>>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for ((k, r) in results) db.update("source", ContentValues().apply { put("state", r.first.ordinal); put("note", r.second) }, "key = ?", arrayOf(k))
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
+    /**
+     * 逐个试搜，把连不上的标出来。没连上的会用更长时间再试一次；
+     * 如果一个都连不上，多半是手机自己没网，这时不改动任何标记，返回 false。
+     */
+    fun check(keys: List<String>, cancelled: () -> Boolean, progress: (Int) -> Unit): Boolean {
+        val results = java.util.concurrent.ConcurrentHashMap<String, Pair<SourceState, String>>()
+        val done = AtomicInteger()
+        fun run(list: List<String>, threads: Int, timeout: Int, count: Boolean) {
+            if (list.isEmpty()) return
+            val pool = Executors.newFixedThreadPool(minOf(threads, list.size))
+            for (k in list) pool.execute {
+                if (!cancelled()) get(k)?.let { results[k] = probe(it, timeout) }
+                if (count) progress(done.incrementAndGet())
+            }
+            pool.shutdown()
+            while (!pool.awaitTermination(300, TimeUnit.MILLISECONDS)) if (cancelled()) { pool.shutdownNow(); return }
+        }
+        run(keys, 32, 8_000, true)
+        if (!cancelled()) run(results.filterValues { it.first == SourceState.DEAD }.keys.toList(), 12, 15_000, false)
+        // 中途取消时可能是被打断才失败的，所以只保留确定连上了的结果
+        val sure = if (cancelled()) results.filterValues { it.first != SourceState.DEAD } else results
+        if (!cancelled() && sure.isNotEmpty() && sure.values.all { it.first == SourceState.DEAD }) return false
+        mark(sure)
+        return true
+    }
+
+    private fun probe(s: BookSource, timeout: Int): Pair<SourceState, String> {
+        // 有的书源在这里写的是网址或说明，不能拿来搜
+        val word = s.rules("ruleSearch")["checkKeyWord"]?.trim()?.takeIf { it.isNotEmpty() && it.length <= 20 && "http" !in it } ?: "我的"
+        val error = try {
+            val n = SourceClient(s, timeout).search(word).size
+            if (n > 0) return SourceState.OK to ""
+            null
+        } catch (e: Throwable) { e }
+        if (error is HttpException) return if (error.code in listOf(404, 410) || error.code >= 500) home(s, timeout, "搜索页返回错误 ${error.code}") else SourceState.EMPTY to error.message!!
+        if (error is IOException) return home(s, timeout, "搜索页连不上")
+        return SourceState.EMPTY to ((error as? RuleException)?.message ?: if (error == null) "试搜没有结果" else "规则出错")
+    }
+
+    /** 搜索不行时再看网站首页：首页也没有响应才算打不开 */
+    private fun home(s: BookSource, timeout: Int, why: String): Pair<SourceState, String> = try {
+        Http.fetch(Request.parse(s.base), timeout); SourceState.EMPTY to why
+    } catch (e: HttpException) {
+        if (e.code in listOf(404, 410) || e.code >= 500) SourceState.DEAD to e.message!! else SourceState.EMPTY to why
+    } catch (e: Exception) {
+        SourceState.DEAD to when (e) { is java.net.UnknownHostException -> "域名已失效"; is java.net.SocketTimeoutException -> "连接超时"; is javax.net.ssl.SSLException -> "安全证书有问题"; else -> "无法连接" }
+    }
+
+    companion object {
+        @Volatile private var instance: SourceStore? = null
+        fun get(context: Context) = instance ?: synchronized(this) { instance ?: SourceStore(context.applicationContext).also { instance = it } }
+    }
+}

@@ -39,6 +39,8 @@ class ShelfActivity : Activity(), Listening.Listener {
         }
         setDarkBars(resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
         findViewById<View>(R.id.add).setOnClickListener { chooseSource() }
+        findViewById<View>(R.id.search).setOnClickListener { startActivity(Intent(this, SearchActivity::class.java)) }
+        findViewById<View>(R.id.empty_search).setOnClickListener { startActivity(Intent(this, SearchActivity::class.java)) }
         findViewById<View>(R.id.empty_add).setOnClickListener { pickFiles() }
         findViewById<View>(R.id.empty_folder).setOnClickListener { pickFolder() }
         findViewById<GridView>(R.id.grid).apply {
@@ -72,7 +74,7 @@ class ShelfActivity : Activity(), Listening.Listener {
         findViewById<TextView>(R.id.shelf_title).text = if (s == null) "书架" else "已选 ${s.size} 本"
         findViewById<TextView>(R.id.manage).text = if (s == null) "管理" else "完成"
         findViewById<TextView>(R.id.shelf_all).text = if (s != null && s.size == books.size) "全不选" else "全选"
-        show(R.id.manage, books.isNotEmpty()); show(R.id.add, s == null); show(R.id.shelf_all, s != null); show(R.id.delete_selected, s != null)
+        show(R.id.manage, books.isNotEmpty()); show(R.id.add, s == null); show(R.id.search, s == null); show(R.id.shelf_all, s != null); show(R.id.delete_selected, s != null)
         findViewById<TextView>(R.id.delete_selected).apply {
             isEnabled = !s.isNullOrEmpty(); alpha = if (isEnabled) 1f else 0.4f
             text = if (isEnabled) "删除 ${s!!.size} 本" else "删除"
@@ -149,7 +151,10 @@ class ShelfActivity : Activity(), Listening.Listener {
     }
 
     private fun bookMenu(b: BookMeta) {
-        AlertDialog.Builder(this).setTitle(b.title).setItems(arrayOf("重命名", "删除", "多选")) { _, w ->
+        val web = if (b.web) arrayOf("更新目录", "缓存后面 100 章") else emptyArray()
+        AlertDialog.Builder(this).setTitle(b.title).setItems(arrayOf("重命名", "删除", "多选") + web) { _, w ->
+            if (w == 3) { updateToc(b); return@setItems }
+            if (w == 4) { cache(b); return@setItems }
             if (w == 2) select(setOf(b.id)) else if (w == 0) {
                 val edit = EditText(this).apply { setText(b.title); setSelection(b.title.length); isSingleLine = true }
                 val pad = (20 * resources.displayMetrics.density).toInt()
@@ -162,14 +167,47 @@ class ShelfActivity : Activity(), Listening.Listener {
         }.show()
     }
 
+    private fun updateToc(b: BookMeta) {
+        // 正在听的时候换目录会错位
+        if (Listening.bookId == b.id) Listening.stop()
+        val busy = busy("正在更新目录…")
+        io.execute {
+            val r = runCatching { store.updateWeb(b.id) }
+            main.post {
+                if (isDestroyed) return@post
+                busy.dismiss(); refresh()
+                toast(r.fold({ if (it > 0) "新增 $it 章" else "目录没有新章节" }, { "更新失败，网站没有响应或规则已失效" }))
+            }
+        }
+    }
+
+    /** 睡前先下载好，听的时候就不需要网络 */
+    private fun cache(b: BookMeta) {
+        var stop = false
+        val busy = AlertDialog.Builder(this).setTitle("正在缓存").setMessage("0").setCancelable(false).setNegativeButton("停止") { _, _ -> stop = true }.show()
+        net.execute {
+            val book = store.open(b.id)
+            val from = store.progress(b.id)?.chapter ?: 0
+            val range = if (book == null) IntRange.EMPTY else from until minOf(from + 100, book.chapters.size)
+            var ok = 0; var bad = 0; var row = 0
+            for (i in range) {
+                if (stop || isDestroyed || row >= 5) break // 连续失败说明网站不通，不再继续
+                if (runCatching { book!!.load(i) }.isSuccess) { ok++; row = 0 } else { bad++; row++ }
+                main.post { if (!isDestroyed) busy.setMessage("${i - from + 1}/${range.count()}") }
+            }
+            main.post { if (!isDestroyed) { busy.dismiss(); toast("已缓存 $ok 章" + if (bad > 0) "，$bad 章失败" else "") } }
+        }
+    }
+
     private fun confirmDelete(list: List<BookMeta>) {
         val one = list.singleOrNull()
-        val unknown = list.count { store.source(it.id) == null }
+        val local = list.filter { !it.web }
+        val unknown = local.count { store.source(it.id) == null }
         val also = CheckBox(this).apply { text = "同时删除手机里的原 TXT 文件（无法恢复）"; textSize = 15f }
         val pad = (20 * resources.displayMetrics.density).toInt()
-        val box = FrameLayout(this).apply { setPadding(pad, pad / 2, pad, 0); if (unknown < list.size) addView(also) }
+        val box = FrameLayout(this).apply { setPadding(pad, pad / 2, pad, 0); if (unknown < local.size) addView(also) }
         val note = when {
-            unknown == 0 -> ""
+            unknown == 0 -> if (local.size < list.size) "\n\n从网上加入的书，已缓存的章节会一起删除。" else ""
             one != null -> "\n\n这本书没有记录原文件的位置，原 TXT 会留在手机里。想连原文件一起删，请先重新导入一次。"
             else -> "\n\n其中 $unknown 本没有记录原文件的位置，它们的原 TXT 会留在手机里。想连原文件一起删，请先重新导入一次。"
         }
@@ -186,7 +224,7 @@ class ShelfActivity : Activity(), Listening.Listener {
             var files = 0
             val kept = ArrayList<String>()
             for (b in list) {
-                val r = if (withSource && store.source(b.id) != null) store.deleteSource(contentResolver, b.id) else null
+                val r = if (withSource && store.source(b.id) != null && !b.web) store.deleteSource(contentResolver, b.id) else null
                 // 原文件没删掉时保留这本书，用户可以重试或改为只从书架删除
                 when (r) {
                     BookStore.SourceDeletion.CHANGED -> kept.add("《${b.title}》：原位置的文件内容已经变了，为安全起见没有删除")
@@ -384,5 +422,6 @@ class ShelfActivity : Activity(), Listening.Listener {
         const val FILES = 1
         const val FOLDER = 2
         val io = Executors.newSingleThreadExecutor()!!
+        val net = Executors.newSingleThreadExecutor()!!
     }
 }

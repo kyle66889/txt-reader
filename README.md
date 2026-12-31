@@ -1,10 +1,10 @@
 # TXT Tingshu (TXT听书)
 
-A minimal Android reader for Chinese TXT novels, built around listening, with the phone's own text-to-speech engine or downloadable offline voices. No online book sources, no account, no ads.
+A minimal Android reader for Chinese TXT novels, built around listening, with the phone's own text-to-speech engine or downloadable offline voices. It can also search the web with Legado-format book sources that you import yourself. No account, no ads.
 
 ## Download
 
-**[Download the APK (v1.3)](https://github.com/kyle66889/txt-reader/raw/main/apk/txt-tingshu-1.3.apk)**
+**[Download the APK (v1.4)](https://github.com/kyle66889/txt-reader/raw/main/apk/txt-tingshu-1.4.apk)**
 
 Requires Android 8.0 or later. Installing over an older version keeps your books and progress. The first time you install it, Android asks you to allow your browser or file manager to install unknown apps.
 
@@ -16,6 +16,8 @@ Requires Android 8.0 or later. Installing over an older version keeps your books
 - **Reading**: turn pages by tapping the sides, swiping, or using the volume keys (cover, slide or no animation). Adjust font size, line spacing and margins, choose from 5 backgrounds plus night mode, and import your own TTF/OTF fonts.
 - **Listening**: reads aloud with any installed Android TTS engine, highlights the current sentence, and turns pages and chapters by itself. It keeps going in the background with the screen off, and works with notification and headset controls. A floating bar on the shelf and in the reader, and the system media card, each have an exit button. Engine, voice, speed and pitch are adjustable.
 - **Offline voices**: two optional natural Chinese voices, 超文 (60 MB) and Matcha (132 MB). Download each once in the app, then listen with no network. They need a reasonably fast phone.
+- **Online search**: import book sources in the Legado 3.0 JSON format, search them all at once, and add a result to the shelf. The same book from several sources is shown as one entry. Chapters are downloaded as you read or listen and stay on the phone, and the next 5 are fetched ahead while listening. You can also download the next 100 before going to bed.
+- **Book source manager**: duplicates are skipped on import. One tap checks every source, lists the ones that can no longer be reached and selects them, and you confirm before anything is deleted. If nothing can be reached, the app assumes the phone is offline and marks nothing.
 - **Sleep timer**: 15, 30, 60 or 90 minutes, a custom time, or the end of the chapter. It works with the screen off.
 
 The app's interface is in Chinese.
@@ -27,9 +29,19 @@ The app's interface is in Chinese.
 
 To use an offline voice, open the listening panel, tap **引擎** (Engine), choose **离线人声** (Offline voices), and download one.
 
+To search online, tap the magnifier on the shelf, then **管理书源** (Manage sources) and **导入** (Import). Paste a link or JSON text, or pick a JSON file. With a large collection, run **检测** (Check) once and delete the unreachable sources, because they slow down every search. Long-press a web book on the shelf to update its chapter list or download chapters.
+
 If there is no sound with the system engine, or Chinese is not read, search for "Text-to-speech" in the system settings, choose an engine and install its Chinese voice data. A downloaded voice is more reliable overnight than an online one.
 
 If the phone stops reading in the background, set the app's battery usage to **Unrestricted** in the system settings. Some manufacturers close background apps aggressively.
+
+## Book source support
+
+**The app does not include or recommend any book sources.** You choose what to import, and you are responsible for having the right to read it.
+
+Supported: default (JSOUP), CSS, XPath, JSONPath and regex rules, JavaScript rules, `@put`/`@get`, `##` replacement, GET and POST searches, GBK sites, and multi-page chapter lists and chapters.
+
+Not supported: sources that need a login, a browser page (`webView`), encryption functions or Java class imports, and audio or comic sources. The app does not get around paid chapters. Source scripts run in a sandbox with no access to files or other Java classes, and with a time limit.
 
 ## Build
 
@@ -53,11 +65,12 @@ To sign releases with your own key, create `keystore.properties` in the project 
 | `data/` | Bookshelf storage, reading progress, settings |
 | `tts/` | Foreground read-aloud service and its state |
 | `voice/` | Offline voices: download and install, and a standard Android TTS engine built on sherpa-onnx |
-| `ui/` | Bookshelf, reader, pagination and page turning |
+| `web/` | Book sources: rule engine, script sandbox, source storage and checking, web books |
+| `ui/` | Bookshelf, reader, search, source manager, pagination and page turning |
 
 ## Privacy
 
-The app uses the internet only to download an offline voice when you ask it to. Books and reading progress stay on the phone, apart from Android's own backup if you have it turned on.
+The app uses the internet to download an offline voice when you ask it to, and to contact the websites of the book sources you imported when you search, check sources, or read and listen to web books. Those websites see your search words and IP address. Many of them use unencrypted HTTP. Books and reading progress stay on the phone, apart from Android's own backup if you have it turned on.
 
 ## Offline voice credits
 
@@ -67,8 +80,13 @@ The app uses the internet only to download an offline voice when you ask it to. 
 
 The voices are not part of this repository or the APK. The app downloads them from the sherpa-onnx releases.
 
+## Libraries
+
+Web pages are parsed with [jsoup](https://jsoup.org) (MIT). Source scripts run on [Mozilla Rhino](https://github.com/mozilla/rhino) (MPL 2.0). The rule engine is an independent implementation of the Legado source format and contains no Legado code.
+
 ## Changelog
 
+- **1.4**: Online search with imported Legado-format book sources, and a source manager with duplicate detection and one-tap checking.
 - **1.3**: Optional offline voices 超文 and Matcha. Adds the internet permission, used only for that download.
 - **1.2**: Duplicate files are merged when importing, select all and delete on the shelf, more reliable log detection in large folders.
 - **1.1**: Select all and log filtering when scanning folders, optional deletion of the original file, floating player with an exit button, exit button on the system media card.

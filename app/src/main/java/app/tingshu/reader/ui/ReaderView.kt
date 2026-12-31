@@ -74,7 +74,7 @@ class ReaderView @JvmOverloads constructor(context: Context, attrs: AttributeSet
 
     fun open(book: Book, chapter: Int, offset: Int) {
         pages?.close()
-        pages = Paginator(book) { invalidate() }
+        pages = Paginator(book) { ready(it) }
         cur = Pos(chapter.coerceIn(book.chapters.indices), 0)
         anchor = offset
         placed = false
@@ -140,6 +140,26 @@ class ReaderView @JvmOverloads constructor(context: Context, attrs: AttributeSet
         callback?.onPosition(p.chapter, offset, byUser)
     }
 
+    /** 后台排好或下载好了一章；如果正停在这一章，回到原来的位置 */
+    private fun ready(chapter: Int) {
+        val p = pages ?: return
+        if (placed && chapter == cur.chapter) {
+            val c = p.get(chapter)
+            cur = Pos(chapter, c.pageOf(anchor))
+            if (!c.placeholder) {
+                if (anchor > c.content.text.length) anchor = c.startOffset(cur.page)
+                callback?.onPosition(chapter, anchor, false)
+            }
+        }
+        invalidate()
+    }
+
+    /** 重新下载没取到的当前章 */
+    fun retry(): Boolean = placed && (pages?.retry(cur.chapter) == true).also { if (it) invalidate() }
+
+    /** 当前位置在本章里的比例；正文还没下载好时算 0 */
+    val fraction: Float get() = current()?.takeIf { !it.placeholder }?.let { anchor / it.content.text.length.coerceAtLeast(1).toFloat() }?.coerceIn(0f, 1f) ?: 0f
+
     private fun neighbor(dir: Int): Pos? {
         val p = pages ?: return null
         val page = cur.page + dir
@@ -165,7 +185,8 @@ class ReaderView @JvmOverloads constructor(context: Context, attrs: AttributeSet
         animateTo(true)
     }
 
-    private fun startOf(p: Pos) = pages!!.get(p.chapter).startOffset(p.page)
+    /** 往回翻到还没下载好的一章时，先记成“章末”，下载好了落在最后一页 */
+    private fun startOf(p: Pos) = pages!!.get(p.chapter).let { if (it.placeholder && p.chapter < cur.chapter) Int.MAX_VALUE else it.startOffset(p.page) }
 
     private fun animateTo(commit: Boolean) {
         val end = if (commit) -dragDir * width.toFloat() else 0f
@@ -207,7 +228,7 @@ class ReaderView @JvmOverloads constructor(context: Context, attrs: AttributeSet
         }
         override fun onLongPress(e: MotionEvent) {
             if (dragging) return
-            val p = current() ?: return
+            val p = current()?.takeIf { !it.placeholder } ?: return
             longPressed = true
             val y = (e.y - top).toInt() + p.top(cur.page)
             val line = p.layout.getLineForVertical(y).coerceIn(p.firstLine(cur.page), p.lastLine(cur.page))
@@ -309,7 +330,7 @@ class ReaderView @JvmOverloads constructor(context: Context, attrs: AttributeSet
         val last = p.lastLine(pos.page)
         val l = p.layout
         val fm = l.paint.fontMetrics
-        if (pos.chapter == speakChapter && speakEnd > speakStart) {
+        if (pos.chapter == speakChapter && speakEnd > speakStart && !p.placeholder) {
             fill.color = theme.highlight
             for (line in first..last) {
                 val a = maxOf(speakStart, l.getLineStart(line))

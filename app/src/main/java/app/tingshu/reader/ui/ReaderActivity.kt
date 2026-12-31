@@ -91,15 +91,15 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
 
     private fun savePosition(chapter: Int, offset: Int) {
         val c = book.chapters[chapter]
-        store.saveProgress(book.meta.id, chapter, offset, book.percent(chapter, offset / (c.end - c.start).coerceAtLeast(1).toFloat()))
+        store.saveProgress(book.meta.id, chapter, offset, book.percent(chapter, if (book.meta.web) reader.fraction else offset / (c.end - c.start).coerceAtLeast(1).toFloat()))
     }
 
     // ---- ReaderView.Callback ----
 
-    override fun onCenterTap() = show(if (overlay == Overlay.NONE) Overlay.MENU else Overlay.NONE)
+    override fun onCenterTap() = if (overlay == Overlay.NONE && reader.retry()) Unit else show(if (overlay == Overlay.NONE) Overlay.MENU else Overlay.NONE)
 
     override fun onLongPress(chapter: Int, offset: Int) {
-        val t = book.load(chapter)
+        val t = book.ready(chapter) ?: return
         val s = t.sentences.getOrNull(t.sentenceAt(offset)) ?: return
         listenFrom(chapter, s.start)
         toast("从这一句开始朗读")
@@ -160,6 +160,7 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
                 .setNeutralButton(OFFLINE) { _, _ -> offlineVoices() }
             Listening.Error.NO_CHINESE -> b.setTitle("当前引擎没有中文语音").setMessage("请在系统的“文字转语音”设置里下载中文语音包，或换一个引擎。")
                 .setNeutralButton("仍然朗读") { _, _ -> prefs.anyLanguage = true; Listening.toggle() }
+            Listening.Error.NETWORK -> b.setTitle("没有取到下一章").setMessage("网络不通，或者这个网站暂时打不开。听书已经停止，进度已保存。").setNegativeButton(null, null).setPositiveButton("知道了", null)
             Listening.Error.FAILED -> b.setTitle("朗读中断了").setMessage("语音引擎连续出错。如果用的是在线声音，请检查网络；也可以换一个声音或引擎再试。")
         }
         b.show()

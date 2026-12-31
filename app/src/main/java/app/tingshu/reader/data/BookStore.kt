@@ -6,6 +6,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import app.tingshu.reader.core.*
+import app.tingshu.reader.web.*
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.*
@@ -15,18 +16,26 @@ data class Progress(val chapter: Int, val offset: Int, val percent: Float, val t
 
 data class BookMeta(val id: String, val title: String, val chars: Int, val chapters: Int, val added: Long,
     /** 原文件字节数，去重时先比大小；1.0 导入的书没有记录，为 0 */
-    val bytes: Long = 0)
+    val bytes: Long = 0,
+    /** 来自书源的书，正文按章从网上取 */
+    val web: Boolean = false, val author: String = "")
 
-class Book(val meta: BookMeta, val chapters: List<Chapter>, private val textFile: File) {
+open class Book(val meta: BookMeta, val chapters: List<Chapter>, private val textFile: File?) {
     /** 正文按 UTF-16 存放，字符位置乘 2 就是文件位置，读一章不必载入整本书。 */
-    fun load(index: Int): ChapterText {
+    open fun load(index: Int): ChapterText {
         val c = chapters[index]
         val b = ByteArray((c.end - c.start) * 2)
-        RandomAccessFile(textFile, "r").use { it.seek(c.start * 2L); it.readFully(b) }
+        RandomAccessFile(textFile!!, "r").use { it.seek(c.start * 2L); it.readFully(b) }
         return ChapterText.format(String(b, Charsets.UTF_16LE), c.hasHeading)
     }
 
-    fun percent(chapter: Int, fraction: Float): Float {
+    /** 不联网、能马上拿到的正文；null 表示要先用 [load] 下载 */
+    open fun ready(index: Int): ChapterText? = load(index)
+
+    /** 提前下载从 index 开始的几章；本地的书什么都不用做 */
+    open fun ahead(index: Int) = Unit
+
+    open fun percent(chapter: Int, fraction: Float): Float {
         val c = chapters.getOrNull(chapter) ?: return 0f
         return ((c.start + (c.end - c.start) * fraction) / meta.chars.coerceAtLeast(1)).coerceIn(0f, 1f)
     }
@@ -51,7 +60,8 @@ class BookStore private constructor(private val context: Context) {
         val list = (0 until a.length()).map { i ->
             a.getJSONArray(i).let { Chapter(it.getString(0), it.getInt(1), it.getInt(2), it.getInt(3) == 1) }
         }
-        Book(readMeta(dir), list, File(dir, "text.u16"))
+        val meta = readMeta(dir)
+        if (meta.web) WebBook(meta, list, dir) else Book(meta, list, File(dir, "text.u16"))
     }.getOrNull()
 
     /** 导入一本书；内容相同的文件不会重复导入，直接返回已有的书。 */
@@ -95,6 +105,37 @@ class BookStore private constructor(private val context: Context) {
         dir.deleteRecursively()
         if (!tmp.renameTo(dir)) throw ImportException("保存失败，请检查存储空间")
         return meta
+    }
+
+    /** 把书源里找到的书放上书架；已经有了就更新目录 */
+    fun addWeb(b: WebResult, info: WebInfo): BookMeta {
+        val id = webId(b)
+        val dir = File(root, id)
+        val old = runCatching { readMeta(dir) }.getOrNull()
+        val meta = BookMeta(id, old?.title ?: info.name.ifEmpty { b.name }, 0, info.chapters.size, old?.added ?: System.currentTimeMillis(), 0, true, info.author)
+        val out = if (old == null) File(root, id + TMP).apply { deleteRecursively(); mkdirs() } else dir
+        WebBook.write(out, b, info)
+        val arr = JSONArray()
+        info.chapters.forEach { arr.put(JSONArray().put(it.title).put(0).put(0).put(1)) }
+        replaceFile(File(out, "chapters.json"), arr.toString())
+        writeMeta(out, meta)
+        if (old == null) { dir.deleteRecursively(); if (!out.renameTo(dir)) throw ImportException("保存失败，请检查存储空间") }
+        return meta
+    }
+
+    fun webId(b: WebResult) = hash("${b.source.key}\n${b.bookUrl}".toByteArray())
+
+    /** 重新获取目录，返回新增的章数。阅读位置按章节网址对齐，网站中间插入章节也不会错位 */
+    fun updateWeb(id: String): Int {
+        val book = open(id) as? WebBook ?: throw ImportException("这本书打不开了")
+        val (b, info) = book.refresh(SourceStore.get(context))
+        if (!File(root, id).exists()) throw ImportException("这本书已经删除")
+        val p = progress(id)
+        val at = p?.let { book.url(it.chapter) }
+        addWeb(b, info)
+        val now = at?.let { u -> info.chapters.indexOfFirst { it.url == u } } ?: -1
+        if (p != null) saveProgress(id, if (now >= 0) now else p.chapter.coerceIn(info.chapters.indices), if (now >= 0) p.offset else 0, p.percent * book.chapters.size / info.chapters.size.coerceAtLeast(1))
+        return info.chapters.size - book.chapters.size
     }
 
     fun rename(id: String, title: String) {
@@ -152,11 +193,11 @@ class BookStore private constructor(private val context: Context) {
     }
 
     private fun readMeta(dir: File) = JSONObject(File(dir, "meta.json").readText()).let {
-        BookMeta(dir.name.removeSuffix(TMP), it.getString("title"), it.getInt("chars"), it.getInt("chapters"), it.getLong("added"), it.optLong("bytes"))
+        BookMeta(dir.name.removeSuffix(TMP), it.getString("title"), it.getInt("chars"), it.getInt("chapters"), it.getLong("added"), it.optLong("bytes"), it.optBoolean("web"), it.optString("author"))
     }
 
     private fun writeMeta(dir: File, m: BookMeta) = File(dir, "meta.json").writeText(
-        JSONObject().put("title", m.title).put("chars", m.chars).put("chapters", m.chapters).put("added", m.added).put("bytes", m.bytes).toString()
+        JSONObject().put("title", m.title).put("chars", m.chars).put("chapters", m.chapters).put("added", m.added).put("bytes", m.bytes).put("web", m.web).put("author", m.author).toString()
     )
 
     private fun readAll(input: InputStream): ByteArray {
@@ -171,6 +212,12 @@ class BookStore private constructor(private val context: Context) {
     }
 
     companion object {
+        /** 写完再替换，中途被杀不会留下半个文件 */
+        internal fun replaceFile(f: File, text: String) {
+            val t = File(f.path + ".new").apply { writeText(text) }
+            if (!t.renameTo(f)) { f.delete(); t.renameTo(f) }
+        }
+
         private const val TMP = ".tmp"
         private const val MAX_BYTES = 60 * 1024 * 1024
         @Volatile private var instance: BookStore? = null

@@ -17,8 +17,8 @@ android {
         applicationId = "app.tingshu.reader"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.3"
+        versionCode = 5
+        versionName = "1.4"
         // 模拟器测试时用 -Pabi=x86_64
         ndk { abiFilters += (findProperty("abi") as String?)?.split(",") ?: listOf("arm64-v8a", "armeabi-v7a") }
     }
@@ -71,6 +71,8 @@ val sherpa = tasks.register<FetchFile>("fetchSherpaOnnx") {
 dependencies {
     implementation(files(sherpa.flatMap { it.file }))
     implementation("org.apache.commons:commons-compress:1.21")
+    implementation("org.jsoup:jsoup:1.21.2")
+    implementation("org.mozilla:rhino:1.7.15.1")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.16")
 }
