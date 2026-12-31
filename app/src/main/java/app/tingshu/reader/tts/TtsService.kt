@@ -76,6 +76,7 @@ class TtsService : Service() {
                 override fun onPlay() = play()
                 override fun onPause() = pause()
                 override fun onStop() = shutdown()
+                override fun onCustomAction(action: String, extras: Bundle?) { if (action == STOP) shutdown() }
                 override fun onSkipToNext() = skip(1)
                 override fun onSkipToPrevious() = skip(-1)
             }, main)
@@ -345,6 +346,8 @@ class TtsService : Service() {
         val t = text
         if (b != null && t != null) {
             val s = t.sentences.getOrNull(sentence)
+            Listening.bookTitle = b.meta.title
+            Listening.chapterTitle = b.chapters[chapter].title
             Listening.update(b.meta.id, wantPlay, chapter, s?.start ?: 0, s?.end ?: 0)
             store.saveProgress(b.meta.id, chapter, s?.start ?: 0, b.percent(chapter, (s?.start ?: 0) / t.text.length.coerceAtLeast(1).toFloat()))
         }
@@ -368,6 +371,8 @@ class TtsService : Service() {
                     PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or
                         PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_STOP
                 )
+                // Android 13 起，播放卡片只显示这里声明的按钮，不再看通知里的 action
+                .addCustomAction(STOP, "退出听书", R.drawable.ic_close)
                 .setState(if (wantPlay) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED, PlaybackState.PLAYBACK_POSITION_UNKNOWN, 1f).build()
         )
         foreground()
@@ -392,7 +397,7 @@ class TtsService : Service() {
             .addAction(action(R.drawable.ic_prev, "上一句", PREV))
             .addAction(if (wantPlay) action(R.drawable.ic_pause, "暂停", TOGGLE) else action(R.drawable.ic_play, "继续", TOGGLE))
             .addAction(action(R.drawable.ic_next, "下一句", NEXT))
-            .addAction(action(R.drawable.ic_close, "停止", STOP))
+            .addAction(action(R.drawable.ic_close, "退出", STOP))
             .setStyle(Notification.MediaStyle().setMediaSession(session.sessionToken).setShowActionsInCompactView(1, 2, 3))
         (book?.meta?.id ?: Listening.bookId)?.let {
             b.setContentIntent(PendingIntent.getActivity(this, 0, ReaderActivity.intent(this, it).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))

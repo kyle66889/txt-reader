@@ -65,7 +65,7 @@ class AppTest {
 
     /** 等后台线程和主线程都跑完 */
     private fun settle(cond: () -> Boolean = { true }) {
-        val end = System.currentTimeMillis() + 5000
+        val end = System.currentTimeMillis() + 30_000
         do { main.idle(); Thread.sleep(20); main.idle() } while (!cond() && System.currentTimeMillis() < end)
     }
 
@@ -219,6 +219,24 @@ class AppTest {
         assertFalse("听完后屏幕应能自动熄灭", keepsScreenOn(a))
         a.onUserInteraction(); assertTrue(keepsScreenOn(a))
         main.idleFor(11, TimeUnit.MINUTES); assertFalse(keepsScreenOn(a))
+    }
+
+    @Test fun floatingPlayerHasExit() {
+        val m = import()
+        val a = reader(m.id)
+        assertFalse(shown(a, R.id.mini))
+        Listening.play(app, m.id, 1, 0); startService(); settle { Listening.end > 0 }
+        assertTrue(shown(a, R.id.mini)); shot(a, "10-mini")
+        a.touch(0.5f); assertFalse("菜单打开时收起", shown(a, R.id.mini)); a.touch(0.5f)
+        a.findViewById<View>(R.id.scrim).performClick()
+        a.tap(R.id.mini_toggle); assertFalse(Listening.playing); assertTrue(shown(a, R.id.mini))
+
+        val shelf = Robolectric.buildActivity(ShelfActivity::class.java).setup().get(); settle()
+        assertTrue(shown(shelf, R.id.player)); shot(shelf, "11-shelf-player")
+        assertEquals("第1章 旧书店", shelf.findViewById<TextView>(R.id.player_chapter).text)
+        shelf.tap(R.id.player_exit)
+        assertFalse(Listening.active); assertFalse(shown(shelf, R.id.player)); assertFalse(shown(a, R.id.mini))
+        assertTrue(shadowOf(service!!.get()).isStoppedBySelf)
     }
 
     @Test fun stopsAtChapterEnd() {

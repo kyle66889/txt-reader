@@ -10,6 +10,10 @@ object Listening {
 
     var bookId: String? = null
         private set
+    var bookTitle = ""
+        internal set
+    var chapterTitle = ""
+        internal set
     var playing = false
         private set
     var chapter = 0

@@ -11,5 +11,13 @@
             <Button android:id="@+id/empty_add" android:layout_width="220dp" android:layout_height="48dp" android:background="@drawable/btn_primary" android:stateListAnimator="@null" android:text="选择 TXT 文件" android:textColor="#FFFFFF" android:textSize="16sp" />
             <Button android:id="@+id/empty_folder" android:layout_width="220dp" android:layout_height="48dp" android:layout_marginTop="12dp" android:background="@drawable/btn_secondary" android:stateListAnimator="@null" android:text="扫描整个文件夹" android:textColor="@color/ink" android:textSize="16sp" />
         </LinearLayout>
+        <LinearLayout android:id="@+id/player" android:layout_width="match_parent" android:layout_height="64dp" android:layout_gravity="bottom" android:layout_margin="14dp" android:background="@drawable/player_bg" android:clickable="true" android:elevation="6dp" android:gravity="center_vertical" android:paddingStart="20dp" android:paddingEnd="12dp" android:visibility="gone">
+            <LinearLayout android:id="@+id/player_open" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center_vertical" android:orientation="vertical">
+                <TextView android:id="@+id/player_title" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:textColor="@color/ink" android:textSize="15sp" android:textStyle="bold" />
+                <TextView android:id="@+id/player_chapter" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:ellipsize="end" android:maxLines="1" android:textColor="@color/dim" android:textSize="12sp" />
+            </LinearLayout>
+            <ImageButton android:id="@+id/player_toggle" android:layout_width="52dp" android:layout_height="52dp" android:background="?android:selectableItemBackgroundBorderless" android:src="@drawable/ic_pause" android:tint="@color/ink" />
+            <TextView android:id="@+id/player_exit" android:layout_width="wrap_content" android:layout_height="40dp" android:background="@drawable/btn_primary" android:contentDescription="退出听书" android:gravity="center" android:paddingStart="20dp" android:paddingEnd="20dp" android:text="退出" android:textColor="#FFFFFF" android:textSize="15sp" android:textStyle="bold" />
+        </LinearLayout>
     </FrameLayout>
 </LinearLayout>

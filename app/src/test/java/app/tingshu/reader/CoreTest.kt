@@ -104,4 +104,25 @@ class CoreTest {
         println("${bytes.size / 1_000_000} MB parsed in ${(System.nanoTime() - t0) / 1_000_000} ms")
         assertEquals(3000, c.size)
     }
+
+    @Test fun logNames() {
+        for (n in listOf("2026-12-31.txt", "20261231.txt", "20261231_120000.txt", "2026_1_5 app.TXT", "[2026.12.31]运行.txt", "2026年3月5日.txt", "20260102150405.txt", "1767139200.txt", "1767139200123.txt",
+            "app_log.txt", "log.txt", "logcat-main.txt", "Crash_01.txt", "error.log.txt"))
+            assertTrue(n, LogFilter.isLogName(n))
+        for (n in listOf("1984.txt", "2001太空漫游.txt", "2012.txt", "2666.txt", "三体.txt", "1Q84.txt", "Prologue.txt", "blog文集.txt", "Kellogg.txt", "2010年代的爱情.txt", "20岁的我.txt", "19世纪史.txt", "2020高考满分作文.txt", "logic.txt", "12345678901.txt"))
+            assertFalse(n, LogFilter.isLogName(n))
+        for (n in listOf("log", "Logs", "xx_log", ".thumbnails", "cache")) assertTrue(n, LogFilter.isLogFolder(n))
+        for (n in listOf("小说", "Download", "Books", "blog", "catalog")) assertFalse(n, LogFilter.isLogFolder(n))
+    }
+
+    @Test fun logContent() {
+        assertTrue(LogFilter.isLogContent((1..9).joinToString("\n") { "2026-12-31 10:00:0$it.123 INFO start" }))
+        assertTrue(LogFilter.isLogContent((1..9).joinToString("\n") { "12-31 17:00:0$it.416 2411 I tag: hi" }))
+        assertTrue(LogFilter.isLogContent((1..9).joinToString("\n") { "[10:00:0$it] hi" }))
+        assertTrue(LogFilter.isLogContent((1..9).joinToString("\n") { "2026/12/31 10:00:0$it err\n" + if (it % 3 == 0) "  at a.b.C\n" else "" }))
+        // 日记体小说：日期后面跟着大段正文
+        assertFalse(LogFilter.isLogContent((1..9).joinToString("\n") { "2026年1月${it}日 晴\n今天出门走了很久。\n回来以后写信。" }))
+        assertFalse(LogFilter.isLogContent((1..9).joinToString("\n") { "2026-01-0$it\n今天出门走了很久。\n回来以后写信。" }))
+        assertFalse(LogFilter.isLogContent("第一章\n1、他说\n2、她说\n")); assertFalse(LogFilter.isLogContent(""))
+    }
 }

@@ -1,0 +1,170 @@
+package app.tingshu.reader
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.app.Application
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.ComponentName
+import android.content.pm.ProviderInfo
+import android.database.Cursor
+import android.database.MatrixCursor
+import android.net.Uri
+import android.os.CancellationSignal
+import android.os.Looper
+import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract
+import android.provider.DocumentsContract.Document
+import android.provider.DocumentsProvider
+import android.view.View
+import android.widget.*
+import app.tingshu.reader.data.*
+import app.tingshu.reader.data.BookStore.SourceDeletion
+import app.tingshu.reader.ui.ShelfActivity
+import org.junit.*
+import org.junit.Assert.*
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowAlertDialog
+import java.io.File
+
+/** 以真实目录为后端的文件提供者，代替手机的存储 */
+class DiskProvider : DocumentsProvider() {
+    companion object { lateinit var root: File; const val AUTHORITY = "test.docs" }
+    private val cols = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_FLAGS)
+    private fun at(id: String) = if (id == "ROOT") root else File(root, id)
+    private fun MatrixCursor.put(f: File) = addRow(arrayOf(f.relativeTo(root).path, f.name, if (f.isDirectory) Document.MIME_TYPE_DIR else "text/plain", Document.FLAG_SUPPORTS_DELETE))
+    override fun onCreate() = true
+    override fun queryRoots(p: Array<out String>?): Cursor = MatrixCursor(arrayOf())
+    override fun queryDocument(id: String, p: Array<out String>?): Cursor = MatrixCursor(cols).apply { File(root, id).let { if (it.exists()) put(it) } }
+    override fun queryChildDocuments(id: String, p: Array<out String>?, o: String?): Cursor = MatrixCursor(cols).apply { at(id).listFiles()!!.sorted().forEach { put(it) } }
+    override fun openDocument(id: String, mode: String, s: CancellationSignal?): ParcelFileDescriptor = ParcelFileDescriptor.open(File(root, id), ParcelFileDescriptor.MODE_READ_ONLY)
+    override fun isChildDocument(parent: String, id: String) = true
+    override fun deleteDocument(id: String) { check(File(root, id).delete()) }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "zh-rCN-w400dp-h860dp-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class ImportTest {
+    private val app: Application get() = RuntimeEnvironment.getApplication()
+    private val store get() = BookStore.get(app)
+    private val main get() = shadowOf(Looper.getMainLooper())
+    private lateinit var dir: File
+    private val tree get() = DocumentsContract.buildTreeDocumentUri(DiskProvider.AUTHORITY, "ROOT")
+
+    @Before fun setUp() {
+        for (c in listOf(BookStore::class.java, Prefs::class.java)) c.getDeclaredField("instance").apply { isAccessible = true }.set(null, null)
+        dir = File(app.cacheDir, "disk").apply { mkdirs() }
+        DiskProvider.root = dir
+        val info = ProviderInfo().apply {
+            authority = DiskProvider.AUTHORITY; name = DiskProvider::class.java.name; packageName = app.packageName; applicationInfo = app.applicationInfo
+            exported = true; grantUriPermissions = true; readPermission = android.Manifest.permission.MANAGE_DOCUMENTS; writePermission = readPermission
+        }
+        Robolectric.buildContentProvider(DiskProvider::class.java).create(info)
+        shadowOf(app.packageManager).apply {
+            addOrUpdateProvider(info)
+            addIntentFilterForProvider(ComponentName(info.packageName, info.name), IntentFilter(DocumentsContract.PROVIDER_INTERFACE))
+        }
+        for (i in 1..23) File(dir, "小说%02d.txt".format(i)).writeText("第一章 甲\n正文$i。\n第二章 乙\n正文。")
+        File(dir, "deep/er").mkdirs(); File(dir, "deep/er/santi.TXT").writeText("第一章 科学边界\n正文。")
+        File(dir, "2026-12-30.txt").writeText("第一章 看起来像小说\n正文。")
+        File(dir, "20261231_app.txt").writeText("x")
+        File(dir, "运行记录.txt").writeText((10..40).joinToString("\n") { "2026-12-31 10:00:$it INFO start" })
+        File(dir, "logs").mkdirs(); File(dir, "logs/abc.txt").writeText("x")
+        File(dir, "图片.jpg").writeText("x")
+    }
+
+    private fun settle(cond: () -> Boolean) {
+        val end = System.currentTimeMillis() + 30_000
+        while (!cond() && System.currentTimeMillis() < end) { main.idle(); Thread.sleep(20) }
+        main.idle(); assertTrue(cond())
+    }
+
+    private fun shelf() = Robolectric.buildActivity(ShelfActivity::class.java).setup().get()
+    private val dialog get() = ShadowAlertDialog.getLatestAlertDialog()
+
+    private fun scan(a: Activity): AlertDialog {
+        a.findViewById<View>(R.id.empty_folder).performClick()
+        val started = shadowOf(a).nextStartedActivityForResult.intent
+        assertEquals(Intent.ACTION_OPEN_DOCUMENT_TREE, started.action)
+        shadowOf(a).receiveResult(started, Activity.RESULT_OK, Intent().setData(tree).addFlags(3))
+        settle { dialog?.findViewById<View>(R.id.select_all) != null && dialog.isShowing }
+        return dialog
+    }
+
+    private fun AlertDialog.names() = findViewById<ListView>(R.id.list).adapter.let { x -> (0 until x.count).map { x.getItem(it).toString() } }
+    private val AlertDialog.ok get() = getButton(AlertDialog.BUTTON_POSITIVE)
+    private val AlertDialog.all get() = findViewById<CheckBox>(R.id.select_all)
+
+    @Test fun scanExcludesLogsAndSelectsAll() {
+        val a = shelf()
+        val d = scan(a)
+        assertEquals(24, d.names().size); assertTrue("santi.TXT" in d.names())
+        assertEquals("已排除 4 个日志文件 · 点这里查看", d.findViewById<TextView>(R.id.logs).text)
+        // 超过 20 本默认不选；点一下全选
+        assertFalse(d.ok.isEnabled); assertFalse(d.all.isChecked)
+        d.all.performClick(); assertEquals("导入 24 本", d.ok.text); assertTrue(d.all.isChecked)
+        val l = d.findViewById<ListView>(R.id.list)
+        l.performItemClick(l, 0, 0); assertEquals("导入 23 本", d.ok.text); assertFalse(d.all.isChecked)
+        d.all.performClick(); assertEquals("导入 24 本", d.ok.text)
+        // 查看日志，全选后再隐藏：隐藏的日志不能被偷偷导入
+        d.findViewById<View>(R.id.logs).performClick(); assertEquals(28, d.names().size); assertFalse(d.all.isChecked)
+        d.all.performClick(); assertEquals("导入 28 本", d.ok.text)
+        d.findViewById<View>(R.id.logs).performClick(); assertEquals("导入 24 本", d.ok.text)
+        d.all.performClick(); assertFalse(d.ok.isEnabled); d.all.performClick()
+        System.getProperty("shots").orEmpty().ifEmpty { null }?.let { p ->
+            val v = d.window!!.decorView
+            val b = android.graphics.Bitmap.createBitmap(v.width, v.height, android.graphics.Bitmap.Config.ARGB_8888); v.draw(android.graphics.Canvas(b))
+            File(p, "12-import.png").outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+        }
+        d.ok.performClick(); settle { store.list().size == 24 }
+        // 再扫一次：已导入的有标注，默认不选
+        val again = scan(a)
+        assertTrue(again.names().all { it.endsWith("（已导入）") }); assertFalse(again.ok.isEnabled)
+    }
+
+    private fun importOne(name: String): BookMeta = store.import(app.contentResolver, DocumentsContract.buildDocumentUriUsingTree(tree, name))
+
+    private fun confirmDelete(a: Activity, tick: Boolean?) {
+        val g = a.findViewById<GridView>(R.id.grid)
+        g.onItemLongClickListener!!.onItemLongClick(g, null, 0, 0)
+        shadowOf(dialog).clickOnItem(1); main.idle()
+        val box = dialog.window!!.decorView.let { v -> ArrayList<View>().also { v.findViewsWithText(it, "同时删除", View.FIND_VIEWS_WITH_TEXT) } }.firstOrNull() as CheckBox?
+        if (tick == null) assertNull(box) else { assertFalse("默认不删原文件", box!!.isChecked); box.isChecked = tick }
+        dialog.ok.performClick()
+    }
+
+    @Test fun deletesShelfOnlyByDefault() {
+        importOne("小说01.txt"); val a = shelf()
+        confirmDelete(a, false); settle { store.list().isEmpty() }
+        assertTrue(File(dir, "小说01.txt").exists())
+    }
+
+    @Test fun deletesOriginalWhenTicked() {
+        importOne("小说01.txt"); val a = shelf()
+        confirmDelete(a, true); settle { store.list().isEmpty() }
+        assertFalse(File(dir, "小说01.txt").exists()); assertTrue(File(dir, "小说02.txt").exists())
+    }
+
+    @Test fun neverDeletesAnotherFile() {
+        val m = importOne("小说01.txt"); File(dir, "小说01.txt").writeText("用户后来换了内容")
+        assertEquals(SourceDeletion.CHANGED, store.deleteSource(app.contentResolver, m.id))
+        assertTrue(File(dir, "小说01.txt").exists())
+        val a = shelf(); confirmDelete(a, true); settle { shadowOf(dialog).title == "没有删除" }
+        assertEquals("书也保留", 1, store.list().size)
+        File(dir, "小说01.txt").delete()
+        assertEquals(SourceDeletion.MISSING, store.deleteSource(app.contentResolver, m.id))
+    }
+
+    @Test fun booksWithoutKnownSource() {
+        store.import(app.contentResolver, Uri.fromFile(File(dir, "小说03.txt"))); val a = shelf()
+        confirmDelete(a, null); settle { store.list().isEmpty() }
+        assertTrue(File(dir, "小说03.txt").exists())
+    }
+}

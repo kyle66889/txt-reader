@@ -4,16 +4,17 @@ A minimal Android reader for Chinese TXT novels, built around listening with the
 
 ## Download
 
-**[Download the APK (v1.0)](https://github.com/kyle66889/txt-reader/raw/main/apk/txt-tingshu-1.0.apk)**
+**[Download the APK (v1.1)](https://github.com/kyle66889/txt-reader/raw/main/apk/txt-tingshu-1.1.apk)**
 
-Requires Android 8.0 or later. The first time you install it, Android asks you to allow your browser or file manager to install unknown apps.
+Requires Android 8.0 or later. Installing over an older version keeps your books and progress. The first time you install it, Android asks you to allow your browser or file manager to install unknown apps.
 
 ## Features
 
-- **Import**: pick one or more TXT files, scan a whole folder, or open a TXT from your file manager. UTF-8, GB18030/GBK, Big5 and UTF-16 are detected automatically.
+- **Import**: pick one or more TXT files, scan a whole folder, or open a TXT from your file manager. UTF-8, GB18030/GBK, Big5 and UTF-16 are detected automatically. A folder scan has **Select all**, marks books you already imported, and leaves out log files (names starting with a date, or lines starting with timestamps). You can still view and pick the files it left out.
+- **Delete**: remove a book from the shelf only, or tick a box to delete the original TXT from the phone as well.
 - **Automatic chapters**: recognises headings such as 第X章 / 回 / 节 / 卷, 序章, 楔子, 番外, `Chapter N` and numbered titles. Books without headings are split by length.
 - **Reading**: turn pages by tapping the sides, swiping, or using the volume keys (cover, slide or no animation). Adjust font size, line spacing and margins, choose from 5 backgrounds plus night mode, and import your own TTF/OTF fonts.
-- **Listening**: reads aloud with any installed Android TTS engine, highlights the current sentence, and turns pages and chapters by itself. It keeps going in the background with the screen off, and works with notification and headset controls. Engine, voice, speed and pitch are adjustable.
+- **Listening**: reads aloud with any installed Android TTS engine, highlights the current sentence, and turns pages and chapters by itself. It keeps going in the background with the screen off, and works with notification and headset controls. A floating bar on the shelf and in the reader, and the system media card, each have an exit button. Engine, voice, speed and pitch are adjustable.
 - **Sleep timer**: 15, 30, 60 or 90 minutes, a custom time, or the end of the chapter. It works with the screen off.
 
 The app's interface is in Chinese.
@@ -49,3 +50,8 @@ To sign releases with your own key, create `keystore.properties` in the project 
 | `data/` | Bookshelf storage, reading progress, settings |
 | `tts/` | Foreground read-aloud service and its state |
 | `ui/` | Bookshelf, reader, pagination and page turning |
+
+## Changelog
+
+- **1.1**: Select all and log filtering when scanning folders, optional deletion of the original file, floating player with an exit button, exit button on the system media card.
+- **1.0**: First version.

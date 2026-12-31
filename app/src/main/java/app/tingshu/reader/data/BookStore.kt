@@ -3,6 +3,7 @@ package app.tingshu.reader.data
 import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import app.tingshu.reader.core.*
 import org.json.JSONArray
@@ -31,8 +32,10 @@ class Book(val meta: BookMeta, val chapters: List<Chapter>, private val textFile
 
 class ImportException(message: String) : Exception(message)
 
-class BookStore private constructor(context: Context) {
+class BookStore private constructor(private val context: Context) {
     private val root = File(context.filesDir, "books").apply { mkdirs() }
+    /** 书 → 原 TXT 文件的位置，用于“同时删除原文件” */
+    private val sources = context.getSharedPreferences("sources", Context.MODE_PRIVATE)
     private val progress = context.getSharedPreferences("progress", Context.MODE_PRIVATE)
 
     fun list(): List<BookMeta> = root.listFiles().orEmpty()
@@ -55,8 +58,9 @@ class BookStore private constructor(context: Context) {
         val bytes = (resolver.openInputStream(uri) ?: throw ImportException("无法打开文件")).use { readAll(it) }
         if (bytes.isEmpty()) throw ImportException("文件是空的")
         if (TextDecoder.looksBinary(bytes)) throw ImportException("不是 TXT 文本文件")
-        val id = MessageDigest.getInstance("SHA-1").digest(bytes).joinToString("") { "%02x".format(it) }
+        val id = hash(bytes)
         val dir = File(root, id)
+        if (runCatching { DocumentsContract.isDocumentUri(context, uri) }.getOrDefault(false)) sources.edit().putString(id, uri.toString()).apply()
         if (dir.exists()) runCatching { return readMeta(dir) }
 
         val text = try { TextDecoder.decode(bytes) } catch (e: OutOfMemoryError) { throw ImportException("文件太大，内存不足") }
@@ -96,7 +100,31 @@ class BookStore private constructor(context: Context) {
     fun delete(id: String) {
         File(root, id).deleteRecursively()
         progress.edit().remove(id).apply()
+        sources.edit().remove(id).apply()
     }
+
+    fun source(id: String): Uri? = sources.getString(id, null)?.let(Uri::parse)
+
+    /** 已导入的原文件，重新扫描时用来标注 */
+    fun importedSources(): Set<String> = list().mapNotNullTo(HashSet()) { sources.getString(it.id, null) }
+
+    enum class SourceDeletion { DELETED, MISSING, CHANGED, DENIED }
+
+    /** 删除手机里的原 TXT。删除不可恢复，所以先确认那里仍是当初导入的同一个文件。 */
+    fun deleteSource(resolver: ContentResolver, id: String): SourceDeletion {
+        val uri = source(id) ?: return SourceDeletion.MISSING
+        val bytes = try {
+            resolver.openInputStream(uri)?.use { readAll(it) } ?: return SourceDeletion.MISSING
+        } catch (e: FileNotFoundException) { return SourceDeletion.MISSING
+        } catch (e: IllegalArgumentException) { return SourceDeletion.MISSING // 有的系统用它表示文件不存在
+        } catch (e: SecurityException) { return SourceDeletion.DENIED
+        } catch (e: Exception) { return SourceDeletion.CHANGED }
+        if (hash(bytes) != id) return SourceDeletion.CHANGED
+        val ok = runCatching { DocumentsContract.deleteDocument(resolver, uri) }.getOrDefault(false)
+        return if (ok) SourceDeletion.DELETED else SourceDeletion.DENIED
+    }
+
+    private fun hash(b: ByteArray) = MessageDigest.getInstance("SHA-1").digest(b).joinToString("") { "%02x".format(it) }
 
     fun progress(id: String): Progress? {
         val p = progress.getString(id, null)?.split(":") ?: return null

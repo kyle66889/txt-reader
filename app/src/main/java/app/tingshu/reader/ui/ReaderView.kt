@@ -120,6 +120,10 @@ class ReaderView @JvmOverloads constructor(context: Context, attrs: AttributeSet
     fun shows(chapter: Int, offset: Int): Boolean =
         placed && chapter == cur.chapter && current()!!.let { offset >= it.startOffset(cur.page) && offset < it.endOffset(cur.page) }
 
+    private var headerReserve = 0f
+    /** 页眉右侧留给悬浮听书条的宽度，免得挡住章名 */
+    fun setHeaderReserve(px: Float) { if (px != headerReserve) { headerReserve = px; invalidate() } }
+
     fun setSpeaking(chapter: Int, start: Int, end: Int) {
         if (chapter == speakChapter && start == speakStart && end == speakEnd) return
         speakChapter = chapter; speakStart = start; speakEnd = end
@@ -290,7 +294,7 @@ class ReaderView @JvmOverloads constructor(context: Context, attrs: AttributeSet
         textPaint.color = theme.dim
         textPaint.textSize = 12 * dp
         val title = if (pos.page == 0 && p.content.titleLength > 0) book.meta.title else book.chapters[pos.chapter].title
-        c.drawText(TextUtils.ellipsize(title, textPaint, width - left * 2, TextUtils.TruncateAt.END).toString(), left, insetTop + 24 * dp, textPaint)
+        c.drawText(TextUtils.ellipsize(title, textPaint, (width - left * 2 - headerReserve).coerceAtLeast(0f), TextUtils.TruncateAt.END).toString(), left, insetTop + 24 * dp, textPaint)
         val fy = height - insetBottom - 14 * dp
         val fraction = p.endOffset(pos.page) / p.content.text.length.coerceAtLeast(1).toFloat()
         c.drawText("${pos.page + 1}/${p.pageCount}  ·  %.1f%%".format(book.percent(pos.chapter, fraction) * 100), left, fy, textPaint)

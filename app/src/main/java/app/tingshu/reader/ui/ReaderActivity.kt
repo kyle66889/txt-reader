@@ -55,6 +55,8 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
             findViewById<View>(R.id.top_bar).setPadding(it.side, it.top, it.side, 0)
             for (id in intArrayOf(R.id.menu, R.id.style_panel, R.id.listen_panel)) findViewById<View>(id).setPadding(it.side, 0, it.side, it.bottom)
             findViewById<View>(R.id.toc).setPadding(it.side, it.top, 0, it.bottom)
+            (findViewById<View>(R.id.mini).layoutParams as FrameLayout.LayoutParams).let { p -> p.topMargin = it.top + (5 * dp).toInt(); p.marginEnd = it.side + (12 * dp).toInt() }
+            findViewById<View>(R.id.mini).requestLayout()
         }
         val p = store.progress(book.meta.id)
         if (listening) reader.open(book, Listening.chapter, Listening.word) else reader.open(book, p?.chapter ?: 0, p?.offset ?: 0)
@@ -183,7 +185,8 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
             v.animate().translationY(0f).alpha(1f).setDuration(160).start()
         }
         if (o == Overlay.MENU) updateMenu()
-        if (o == Overlay.LISTEN) { updateListen(); loadEngine() }
+        updateListen()
+        if (o == Overlay.LISTEN) loadEngine()
         tick()
     }
 
@@ -309,6 +312,8 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
         click(R.id.tts_prev) { follow = true; Listening.previous() }
         click(R.id.tts_next) { follow = true; Listening.next() }
         click(R.id.tts_stop) { Listening.stop(); show(Overlay.NONE) }
+        click(R.id.mini_toggle) { Listening.toggle() }
+        click(R.id.mini_exit) { Listening.stop() }
         click(R.id.tts_here) {
             if (listening && !reader.shows(Listening.chapter, Listening.word)) { follow = true; reader.goTo(Listening.chapter, Listening.word, false); updateListen() }
             else listenFromPage()
@@ -340,6 +345,13 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
             setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
             contentDescription = if (playing) "暂停" else "开始朗读"
         }
+        findViewById<ImageButton>(R.id.mini_toggle).apply {
+            setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
+            contentDescription = if (playing) "暂停" else "继续朗读"
+        }
+        val mini = listening && overlay == Overlay.NONE
+        findViewById<View>(R.id.mini).visibility = if (mini) View.VISIBLE else View.GONE
+        reader.setHeaderReserve(if (mini) 132 * dp else 0f)
         findViewById<TextView>(R.id.tts_here).text = if (listening && !reader.shows(Listening.chapter, Listening.word)) "回到朗读处" else "从本页读"
         val t = findViewById<TextView>(R.id.timer_state)
         t.text = when {
@@ -470,6 +482,10 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
         findViewById<TextView>(R.id.btn_night_text).text = if (prefs.night) "日间" else "夜间"
         findViewById<ImageButton>(R.id.tts_toggle).apply { background = pill(t.accent, 0, 30 * dp, 0xFFFFFF); imageTintList = ColorStateList.valueOf(t.panel) }
         findViewById<ListView>(R.id.toc_list).let { (it.adapter as? BaseAdapter)?.notifyDataSetChanged() }
+        findViewById<View>(R.id.mini).background = pill(t.panel, withAlpha(t.fg, 40), 18 * dp, t.fg)
+        findViewById<ImageButton>(R.id.mini_toggle).imageTintList = ColorStateList.valueOf(t.fg)
+        findViewById<TextView>(R.id.mini_exit).apply { background = pill(t.accent, 0, 18 * dp, 0xFFFFFF); setTextColor(t.panel) }
+        findViewById<TextView>(R.id.tts_stop).apply { background = pill(withAlpha(t.accent, 26), t.accent, 18 * dp, t.accent); setTextColor(t.accent) }
         buildStyleChoices()
         timerKey = ""
         updateListen()
