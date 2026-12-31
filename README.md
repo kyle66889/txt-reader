@@ -4,7 +4,7 @@ A minimal Android reader for Chinese TXT novels, built around listening with the
 
 ## Download
 
-**[Download the APK (v1.0)](https://github.com/kyle66889/txt-reader/releases/download/v1.0/txt-tingshu-1.0.apk)** · [All releases](https://github.com/kyle66889/txt-reader/releases)
+**[Download the APK (v1.0)](https://github.com/kyle66889/txt-reader/raw/main/apk/txt-tingshu-1.0.apk)**
 
 Requires Android 8.0 or later. The first time you install it, Android asks you to allow your browser or file manager to install unknown apps.
 
