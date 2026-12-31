@@ -1,10 +1,10 @@
 # TXT Tingshu (TXT听书)
 
-A minimal Android reader for Chinese TXT novels, built around listening with the phone's own text-to-speech engine. No online book sources, no account, no ads, and no internet permission.
+A minimal Android reader for Chinese TXT novels, built around listening, with the phone's own text-to-speech engine or downloadable offline voices. No online book sources, no account, no ads.
 
 ## Download
 
-**[Download the APK (v1.2)](https://github.com/kyle66889/txt-reader/raw/main/apk/txt-tingshu-1.2.apk)**
+**[Download the APK (v1.3)](https://github.com/kyle66889/txt-reader/raw/main/apk/txt-tingshu-1.3.apk)**
 
 Requires Android 8.0 or later. Installing over an older version keeps your books and progress. The first time you install it, Android asks you to allow your browser or file manager to install unknown apps.
 
@@ -15,6 +15,7 @@ Requires Android 8.0 or later. Installing over an older version keeps your books
 - **Automatic chapters**: recognises headings such as 第X章 / 回 / 节 / 卷, 序章, 楔子, 番外, `Chapter N` and numbered titles. Books without headings are split by length.
 - **Reading**: turn pages by tapping the sides, swiping, or using the volume keys (cover, slide or no animation). Adjust font size, line spacing and margins, choose from 5 backgrounds plus night mode, and import your own TTF/OTF fonts.
 - **Listening**: reads aloud with any installed Android TTS engine, highlights the current sentence, and turns pages and chapters by itself. It keeps going in the background with the screen off, and works with notification and headset controls. A floating bar on the shelf and in the reader, and the system media card, each have an exit button. Engine, voice, speed and pitch are adjustable.
+- **Offline voices**: two optional natural Chinese voices, 超文 (60 MB) and Matcha (132 MB). Download each once in the app, then listen with no network. They need a reasonably fast phone.
 - **Sleep timer**: 15, 30, 60 or 90 minutes, a custom time, or the end of the chapter. It works with the screen off.
 
 The app's interface is in Chinese.
@@ -24,7 +25,9 @@ The app's interface is in Chinese.
 1. Tap the middle of the page to open the menu, then tap **听书** (Listen) to start from the current page. Long-press a sentence to start from there.
 2. To fall asleep listening, choose a time under **定时关闭** (Sleep timer) and turn the screen off.
 
-If there is no sound, or Chinese is not read, search for "Text-to-speech" in the system settings, choose an engine and install its Chinese voice data. A downloaded voice is more reliable overnight than an online one.
+To use an offline voice, open the listening panel, tap **引擎** (Engine), choose **离线人声** (Offline voices), and download one.
+
+If there is no sound with the system engine, or Chinese is not read, search for "Text-to-speech" in the system settings, choose an engine and install its Chinese voice data. A downloaded voice is more reliable overnight than an online one.
 
 If the phone stops reading in the background, set the app's battery usage to **Unrestricted** in the system settings. Some manufacturers close background apps aggressively.
 
@@ -49,10 +52,24 @@ To sign releases with your own key, create `keystore.properties` in the project 
 | `core/` | Encoding detection, chapter splitting, paragraph formatting, sentence splitting (no Android dependency) |
 | `data/` | Bookshelf storage, reading progress, settings |
 | `tts/` | Foreground read-aloud service and its state |
+| `voice/` | Offline voices: download and install, and a standard Android TTS engine built on sherpa-onnx |
 | `ui/` | Bookshelf, reader, pagination and page turning |
+
+## Privacy
+
+The app uses the internet only to download an offline voice when you ask it to. Books and reading progress stay on the phone, apart from Android's own backup if you have it turned on.
+
+## Offline voice credits
+
+- Speech library: [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0), downloaded and checksum-verified during the build.
+- 超文: the `zh_CN-chaowen-medium` Piper voice. Its own dataset is CC0, but it was fine-tuned from the Xiao Ya voice, whose dataset is for non-commercial use.
+- Matcha: `matcha-icefall-zh-en` from the sherpa-onnx model releases, by dengcunqin. The package does not state a licence.
+
+The voices are not part of this repository or the APK. The app downloads them from the sherpa-onnx releases.
 
 ## Changelog
 
+- **1.3**: Optional offline voices 超文 and Matcha. Adds the internet permission, used only for that download.
 - **1.2**: Duplicate files are merged when importing, select all and delete on the shelf, more reliable log detection in large folders.
 - **1.1**: Select all and log filtering when scanning folders, optional deletion of the original file, floating player with an exit button, exit button on the system media card.
 - **1.0**: First version.

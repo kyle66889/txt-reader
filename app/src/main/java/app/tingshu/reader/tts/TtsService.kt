@@ -14,6 +14,7 @@ import app.tingshu.reader.core.ChapterText
 import app.tingshu.reader.core.SentenceSplitter
 import app.tingshu.reader.data.*
 import app.tingshu.reader.ui.ReaderActivity
+import app.tingshu.reader.voice.VoiceService
 import java.util.Locale
 import java.util.concurrent.Executors
 
@@ -271,7 +272,7 @@ class TtsService : Service() {
         val engine = tts ?: return
         while (queued < t.sentences.size && queued <= sentence + 2) {
             val s = SentenceSplitter.speakable(t.text, t.sentences[queued])
-            if (engine.speak(s, TextToSpeech.QUEUE_ADD, null, "$gen/$queued") != TextToSpeech.SUCCESS) {
+            if (engine.speak(s, TextToSpeech.QUEUE_ADD, ahead(t, queued + 1), "$gen/$queued") != TextToSpeech.SUCCESS) {
                 // 引擎进程被系统回收时会走到这里：重连一次，再失败才报错
                 if (errors++ < 2) { dropTts(); startSpeaking() }
                 else { pause(); Listening.fail(Listening.Error.FAILED) }
@@ -280,6 +281,10 @@ class TtsService : Service() {
             queued++
         }
     }
+
+    /** 离线人声靠它提前合成下一句；其他引擎会忽略这个参数 */
+    private fun ahead(t: ChapterText, i: Int): Bundle? =
+        if (ttsEngine != packageName) null else t.sentences.getOrNull(i)?.let { Bundle().apply { putString(VoiceService.NEXT, SentenceSplitter.speakable(t.text, it)) } }
 
     private val progress = object : UtteranceProgressListener() {
         private fun on(id: String?, block: (Int) -> Unit) {

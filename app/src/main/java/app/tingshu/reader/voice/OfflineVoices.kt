@@ -1,0 +1,170 @@
+package app.tingshu.reader.voice
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
+import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
+import java.io.*
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+
+/** 一个要下载的文件；.tar.bz2 会解开，其他的原样保存 */
+class VoiceFile(val url: String, val size: Long, val sha256: String) {
+    val name get() = url.substringAfterLast('/')
+}
+
+class OfflineVoice(val id: String, val name: String, val note: String, val files: List<VoiceFile>) {
+    val megabytes get() = files.sumOf { it.size } / 1_000_000
+}
+
+/** 可下载的离线人声：下载一次，之后不需要网络。 */
+class OfflineVoices(context: Context, val all: List<OfflineVoice> = CATALOG) {
+    // 不放 filesDir：那里会进系统云备份，几十 MB 的模型会把书架的备份额度挤掉
+    private val root = File(context.noBackupFilesDir, "voices").apply { mkdirs() }
+    private val main = Handler(Looper.getMainLooper())
+
+    class Job(val voice: OfflineVoice) {
+        @Volatile var percent = 0
+        @Volatile var unpacking = false
+        @Volatile internal var cancelled = false
+    }
+
+    /** 以下三项只在主线程读写 */
+    var job: Job? = null
+        private set
+    var onChange: (() -> Unit)? = null
+    /** 下载结束；参数二为空表示成功 */
+    var onFinish: ((OfflineVoice, String?) -> Unit)? = null
+
+    fun dir(id: String) = File(root, id)
+    fun installed(id: String) = File(dir(id), READY).exists()
+    fun installed(): List<OfflineVoice> = all.filter { installed(it.id) }
+    fun delete(id: String) { File(dir(id), READY).delete(); dir(id).deleteRecursively() }
+
+    fun download(v: OfflineVoice) {
+        if (job != null) return
+        val j = Job(v)
+        job = j
+        onChange?.invoke()
+        Thread({
+            val error = try { install(j); null }
+            catch (e: Cancelled) { "" }
+            catch (e: Failed) { e.message }
+            catch (e: IOException) { "网络不通或中途断开，再点一次会接着下载" }
+            catch (e: Exception) { "安装失败：${e.message}" }
+            main.post {
+                job = null
+                onChange?.invoke()
+                if (error != "") onFinish?.invoke(v, error)
+            }
+        }, "voice-download").start()
+    }
+
+    fun cancel() { job?.cancelled = true }
+
+    private class Cancelled : Exception()
+    private class Failed(m: String) : Exception(m)
+
+    private fun Job.check() { if (cancelled) throw Cancelled() }
+
+    internal fun install(job: Job) {
+        val v = job.voice
+        val total = v.files.sumOf { it.size }
+        val parts = v.files.map { File(root, it.name + ".part") }
+        val have = parts.sumOf { it.length() }
+        // 下载的压缩包和解开后的文件会同时存在
+        if (root.usableSpace < total * 5 / 2 - have) throw Failed("手机存储空间不够，需要约 ${total * 5 / 2 / 1_000_000} MB")
+        var done = 0L
+        v.files.forEachIndexed { i, f ->
+            fetch(f, parts[i], job) { job.percent = ((done + it) * 100 / total).toInt().coerceIn(0, 100) }
+            done += f.size
+        }
+        job.unpacking = true
+        val tmp = File(root, v.id + ".tmp").apply { deleteRecursively(); mkdirs() }
+        v.files.forEachIndexed { i, f ->
+            if (f.name.endsWith(".tar.bz2")) unpack(parts[i], tmp, job)
+            else if (!parts[i].renameTo(File(tmp, f.name))) throw Failed("保存失败")
+        }
+        File(tmp, READY).createNewFile()
+        dir(v.id).deleteRecursively()
+        if (!tmp.renameTo(dir(v.id))) throw Failed("保存失败")
+        parts.forEach { it.delete() }
+    }
+
+    private fun fetch(f: VoiceFile, part: File, job: Job, progress: (Long) -> Unit) {
+        if (part.length() > f.size) part.delete()
+        if (part.length() < f.size) {
+            val from = part.length()
+            val c = URL(f.url).openConnection() as HttpURLConnection
+            c.connectTimeout = 20_000
+            c.readTimeout = 30_000
+            if (from > 0) c.setRequestProperty("Range", "bytes=$from-")
+            try {
+                val code = c.responseCode
+                if (code != 200 && code != 206) throw Failed("下载服务器返回 $code，请稍后再试")
+                // 服务器不支持续传时会从头给
+                FileOutputStream(part, code == 206).use { out ->
+                    c.inputStream.use { input ->
+                        val buf = ByteArray(1 shl 16)
+                        var at = if (code == 206) from else 0L
+                        while (true) {
+                            job.check()
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            at += n
+                            if (at > f.size) break
+                            progress(at)
+                        }
+                    }
+                }
+            } finally { c.disconnect() }
+            if (part.length() < f.size) throw IOException("incomplete")
+        }
+        if (sha256(part) != f.sha256) { part.delete(); throw Failed("下载的文件不完整，请再试一次") }
+    }
+
+    private fun unpack(archive: File, into: File, job: Job) {
+        val base = into.canonicalPath + File.separator
+        TarArchiveInputStream(BZip2CompressorInputStream(BufferedInputStream(FileInputStream(archive), 1 shl 16))).use { tar ->
+            while (true) {
+                val e = tar.nextTarEntry ?: break
+                job.check()
+                val path = e.name.removePrefix("./").substringAfter('/', "") // 去掉最外层目录
+                if (path.isEmpty() || e.isDirectory || e.isSymbolicLink || e.isLink) continue
+                val out = File(into, path)
+                if (!out.canonicalPath.startsWith(base)) throw Failed("安装包内容不正常")
+                out.parentFile!!.mkdirs()
+                out.outputStream().use { tar.copyTo(it, 1 shl 16) }
+            }
+        }
+    }
+
+    private fun sha256(f: File): String {
+        val d = MessageDigest.getInstance("SHA-256")
+        f.inputStream().use { s -> val b = ByteArray(1 shl 16); while (true) { val n = s.read(b); if (n < 0) break; d.update(b, 0, n) } }
+        return d.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    companion object {
+        private const val READY = ".ready"
+        private const val RELEASES = "https://github.com/k2-fsa/sherpa-onnx/releases/download"
+        const val CHAOWEN = "chaowen"
+        const val MATCHA = "matcha"
+
+        val CATALOG = listOf(
+            OfflineVoice(CHAOWEN, "超文", "声音较低，不读英文字母", listOf(
+                VoiceFile("$RELEASES/tts-models/vits-piper-zh_CN-chaowen-medium.tar.bz2", 60443846, "1b69bdcf10bb6331c7f8a7591940febeb175c6bb86caa3802d96531f8e4ad211")
+            )),
+            OfflineVoice(MATCHA, "Matcha", "女声，会读英文", listOf(
+                VoiceFile("$RELEASES/tts-models/matcha-icefall-zh-en.tar.bz2", 79033838, "271b804af570400d3bcdcb53bf6e53cc9f75180ee763b9f13eb5eaf2b0d086ef"),
+                VoiceFile("$RELEASES/vocoder-models/vocos-16khz-univ.onnx", 53882848, "b599142a1fb8ff03de3e84ac35ff537c619e56f4267a6fe894851a42844acf9e")
+            ))
+        )
+
+        @Volatile private var instance: OfflineVoices? = null
+        fun get(context: Context) = instance ?: synchronized(this) { instance ?: OfflineVoices(context.applicationContext).also { instance = it } }
+    }
+}

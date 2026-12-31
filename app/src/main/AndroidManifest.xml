@@ -3,6 +3,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 只用来下载离线人声 -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <!-- Android 11 起必须声明，才能看到手机上安装的 TTS 引擎 -->
     <queries><intent><action android:name="android.intent.action.TTS_SERVICE" /></intent></queries>
 
@@ -19,6 +21,12 @@
             </intent-filter>
         </activity>
         <activity android:name=".ui.ReaderActivity" android:exported="false" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation" />
+        <service android:name=".voice.VoiceService" android:exported="true" android:label="TXT听书离线人声" android:process=":voice">
+            <intent-filter>
+                <action android:name="android.intent.action.TTS_SERVICE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </service>
         <service android:name=".tts.TtsService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
     </application>
 </manifest>

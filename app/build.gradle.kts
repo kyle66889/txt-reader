@@ -1,3 +1,5 @@
+import java.net.URI
+import java.security.MessageDigest
 import java.util.Properties
 
 plugins {
@@ -15,8 +17,10 @@ android {
         applicationId = "app.tingshu.reader"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 4
+        versionName = "1.3"
+        // 模拟器测试时用 -Pabi=x86_64
+        ndk { abiFilters += (findProperty("abi") as String?)?.split(",") ?: listOf("arm64-v8a", "armeabi-v7a") }
     }
     signingConfigs {
         if (!signing.isEmpty) create("release") {
@@ -30,7 +34,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
@@ -38,12 +42,35 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    packaging { jniLibs.useLegacyPackaging = true } // 压缩后安装包小一半以上
     testOptions { unitTests.isIncludeAndroidResources = true }
 }
 
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 
+// 离线语音库 sherpa-onnx（Apache-2.0）没有发布到 Maven，构建时从官方 release 下载并核对校验和
+abstract class FetchFile : DefaultTask() {
+    @get:Input abstract val url: Property<String>
+    @get:Input abstract val sha256: Property<String>
+    @get:OutputFile abstract val file: RegularFileProperty
+
+    @TaskAction fun run() {
+        val f = file.get().asFile
+        URI(url.get()).toURL().openStream().use { i -> f.outputStream().use { i.copyTo(it) } }
+        val got = MessageDigest.getInstance("SHA-256").digest(f.readBytes()).joinToString("") { "%02x".format(it) }
+        if (got != sha256.get()) { f.delete(); throw GradleException("Checksum mismatch for ${url.get()}: $got") }
+    }
+}
+
+val sherpa = tasks.register<FetchFile>("fetchSherpaOnnx") {
+    url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-static-link-onnxruntime-1.13.8.aar"
+    sha256 = "b22c3fc1b6a45666d28892bb2f7694beeb77a8362d7ebd77c1a5431ec9435471"
+    file = layout.buildDirectory.file("libs/sherpa-onnx.aar")
+}
+
 dependencies {
+    implementation(files(sherpa.flatMap { it.file }))
+    implementation("org.apache.commons:commons-compress:1.21")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.16")
 }
