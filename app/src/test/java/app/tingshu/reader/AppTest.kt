@@ -15,6 +15,7 @@ import android.widget.*
 import app.tingshu.reader.data.*
 import app.tingshu.reader.tts.*
 import app.tingshu.reader.ui.*
+import app.tingshu.reader.voice.OfflineVoices
 import org.junit.*
 import org.junit.Assert.*
 import org.junit.runner.RunWith
@@ -94,6 +95,41 @@ class AppTest {
     private fun keepsScreenOn(a: Activity) = a.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0
     private val Activity.view get() = findViewById<ReaderView>(R.id.reader)
     private fun shown(a: Activity, id: Int) = a.findViewById<View>(id).visibility == View.VISIBLE
+
+    @Test fun choosesAndDeletesOfflineVoice() {
+        val offline = OfflineVoices.get(app)
+        val a = reader(import().id)
+        fun dialog() = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()
+        fun buttons(): List<Button> = ArrayList<Button>().also { out ->
+            fun walk(v: View) { if (v is Button && v.isShown) out.add(v); if (v is ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i)) }
+            walk(dialog().window!!.decorView)
+        }
+        fun press(label: String) { buttons().first { it.text.toString() == label }.performClick(); main.idle() }
+        fun openVoices() { a.findViewById<View>(R.id.engine).performClick(); shadowOf(dialog()).clickOnItem(1); main.idle() }
+
+        // 还没下载：选“离线人声”只打开下载界面，不切换引擎
+        openVoices()
+        assertEquals(listOf("下载 60 MB", "下载 132 MB", "完成"), buttons().map { it.text.toString() }); assertEquals("", Prefs.get(app).engine)
+        press("完成")
+
+        for (id in listOf("chaowen", "matcha")) File(offline.dir(id), ".ready").apply { parentFile!!.mkdirs() }.createNewFile()
+        openVoices(); assertEquals(app.packageName, Prefs.get(app).engine)
+        assertEquals("超文", a.findViewById<TextView>(R.id.voice).text); assertEquals("离线人声", a.findViewById<TextView>(R.id.engine).text)
+        a.findViewById<View>(R.id.voice).performClick(); main.idle()
+        assertEquals(listOf("删除", "使用中", "删除", "使用", "完成"), buttons().map { it.text.toString() })
+        System.getProperty("shots").orEmpty().ifEmpty { null }?.let { p ->
+            val v = dialog().window!!.decorView
+            val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888); v.draw(Canvas(b))
+            File(p, "16-voices.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        }
+        press("使用"); assertEquals("matcha", Prefs.get(app).voice); assertEquals("Matcha", a.findViewById<TextView>(R.id.voice).text)
+
+        // 删掉正在用的声音：换成剩下的那个；全部删掉就回到系统引擎
+        buttons().filter { it.text == "删除" }[1].performClick(); main.idle(); dialog().getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick(); main.idle()
+        assertFalse(offline.installed("matcha")); assertEquals("chaowen", Prefs.get(app).voice)
+        a.findViewById<View>(R.id.voice).performClick(); main.idle(); press("删除"); dialog().getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick(); main.idle()
+        assertEquals("", Prefs.get(app).engine)
+    }
 
     @Test fun importsAndRejects() {
         val m = import()
