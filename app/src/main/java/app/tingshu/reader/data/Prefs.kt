@@ -67,6 +67,10 @@ class Prefs private constructor(private val context: Context) {
     var comicDim: Int
         get() = p.getInt("comicDim", 0).coerceIn(0, 2)
         set(v) = p.edit().putInt("comicDim", v).apply()
+    /** 有声书的速度 */
+    var audioSpeed: Float
+        get() = p.getFloat("audioSpeed", 1f).coerceIn(0.5f, 3f)
+        set(v) = p.edit().putFloat("audioSpeed", v).apply()
     /** 上次停在哪个书架 */
     var shelf: Int
         get() = p.getInt("shelf", 0)

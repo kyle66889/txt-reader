@@ -12,8 +12,8 @@ import java.io.IOException
 import java.security.MessageDigest
 
 /** 书架、搜索都按类型分开。[code] 是书源里 bookSourceType 的值 */
-enum class Kind(val code: Int, val label: String) {
-    NOVEL(0, "小说"), COMIC(2, "漫画");
+enum class Kind(val code: Int, val label: String, val unit: String, val verb: String) {
+    NOVEL(0, "小说", "章", "看"), COMIC(2, "漫画", "话", "看"), AUDIO(1, "有声书", "集", "听");
     companion object { fun of(code: Int) = entries.firstOrNull { it.code == code } }
 }
 
@@ -49,7 +49,7 @@ class BookSource(val json: JSONObject) {
 
     /** 不能用的原因；null 表示可以导入 */
     val unsupported: String? get() = when {
-        kind == null -> "不是小说或漫画"
+        kind == null -> "不是小说、漫画或有声书"
         url.isEmpty() || !base.startsWith("http", true) -> "没有网址"
         searchUrl.isEmpty() || rules("ruleSearch")["bookList"] == null -> "不支持搜索"
         rules("ruleToc")["chapterList"] == null || rules("ruleContent")["content"] == null -> "缺少目录或正文规则"
@@ -245,7 +245,7 @@ class SourceClient internal constructor(val source: BookSource, private val time
     }
 
     /** 漫画的一章：每张图片的网址，可能带 ,{选项} */
-    fun pictures(book: Map<String, Any?>, vars: Map<String, String>, c: WebChapter, next: String?): List<String> = read(book, vars, c, next) { s, base -> Pictures.find(s, base).joinToString("\n") }.lines().filter { it.isNotEmpty() }.let { Pictures.find(it.joinToString("\n"), c.url) }.distinct().also {
+    fun pictures(book: Map<String, Any?>, vars: Map<String, String>, c: WebChapter, next: String?): List<String> = read(book, vars, c, next) { s, r -> Pictures.find(s, r.url).joinToString("\n") }.lines().filter { it.isNotEmpty() }.let { Pictures.find(it.joinToString("\n"), c.url) }.distinct().also {
         if (it.isEmpty()) throw RuleException(if (c.vip) "这是付费章节，请到原网站看" else "这一章没有取到图片")
     }
 
@@ -257,7 +257,26 @@ class SourceClient internal constructor(val source: BookSource, private val time
         return Rules("", r.url, scope(extra = mapOf("src" to url))).js(code, b) as? ByteArray ?: b
     }
 
-    private fun read(book: Map<String, Any?>, vars: Map<String, String>, c: WebChapter, next: String?, tidy: (String, String) -> String): String {
+    /** 有声书的一集：音频的网址，可能带 ,{选项} */
+    fun audio(book: Map<String, Any?>, vars: Map<String, String>, c: WebChapter, next: String?): String = Media.find(read(book, vars, c, next) { s, r ->
+        // 规则没有从抓到的网址里取出东西时，抓到的就是音频
+        s.ifBlank { r.body().trim().takeIf { Media.isLink(it) }.orEmpty() }
+    }, c.url) ?: throw RuleException(if (c.vip) "这是付费内容，请到原网站听" else "这一集没有取到音频")
+
+    /** 播放器要用的网址和请求头 */
+    fun stream(url: String): Pair<String, Map<String, String>> = Request.parse(url, headers).let { it.owner = source.key; it.url to Http.playerHeaders(it) }
+
+    /** 下载到文件；[stop] 返回 true 时放弃 */
+    fun download(url: String, to: java.io.File, stop: () -> Boolean) {
+        val r = Request.parse(url, headers).also { it.owner = source.key }
+        Http.fetch(r, timeout, true) { s, type ->
+            if (Media.isList(r.url) || type.contains("mpegurl", true)) throw RuleException("这一集是分段播放的，不能缓存")
+            if (type.startsWith("text/", true) || type.contains("json", true)) throw RuleException("下载到的不是音频")
+            to.outputStream().use { o -> val b = ByteArray(1 shl 16); while (true) { if (stop()) throw InterruptedException(); val n = s.read(b); if (n < 0) break; o.write(b, 0, n) } }
+        }
+    }
+
+    private fun read(book: Map<String, Any?>, vars: Map<String, String>, c: WebChapter, next: String?, tidy: (String, Response) -> String): String {
         val rule = source.rules("ruleContent")
         val chapter = mapOf("title" to c.title, "url" to c.url, "index" to (book["durChapterIndex"] ?: 0), "isVip" to c.vip, "bookUrl" to book["bookUrl"])
         val webJs = rule["webJs"]
@@ -274,7 +293,7 @@ class SourceClient internal constructor(val source: BookSource, private val time
             val sc = scope(v, mapOf("src" to r.body(), "book" to book, "chapter" to chapter, "title" to c.title, "nextChapterUrl" to next))
             val x = Rules(r.body(), r.url, sc)
             if (out.isNotEmpty()) out.append('\n')
-            out.append(tidy(x.string(rule["content"]), r.url))
+            out.append(tidy(x.string(rule["content"]), r))
             rule["nextContentUrl"]?.let { n -> x.urls(n).forEach { if (it != next && it !in seen) queue.add(it) } }
             url = queue.removeFirstOrNull()
         }

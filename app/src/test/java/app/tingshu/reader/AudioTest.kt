@@ -1,0 +1,265 @@
+package app.tingshu.reader
+
+import android.app.Activity
+import android.app.Application
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.media.AudioManager
+import android.media.MediaPlayer
+import android.net.Uri
+import android.os.Looper
+import android.view.View
+import android.widget.*
+import app.tingshu.reader.data.*
+import app.tingshu.reader.tts.*
+import app.tingshu.reader.ui.*
+import app.tingshu.reader.web.*
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.*
+import org.junit.Assert.*
+import org.junit.runner.RunWith
+import org.robolectric.*
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.controller.ServiceController
+import org.robolectric.annotation.*
+import org.robolectric.shadows.ShadowAlertDialog
+import org.robolectric.shadows.ShadowMediaPlayer
+import org.robolectric.shadows.ShadowTextToSpeech
+import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.Collections
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "zh-rCN-w400dp-h860dp-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class AudioTest {
+    init { for (c in listOf(BookStore::class.java, Prefs::class.java, SourceStore::class.java)) c.getDeclaredField("instance").apply { isAccessible = true }.set(null, null) }
+    private val app: Application = RuntimeEnvironment.getApplication()
+    private val books = BookStore.get(app)
+    private val sources = SourceStore.get(app)
+    private val main = shadowOf(Looper.getMainLooper())
+    private val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+    private val base = "http://127.0.0.1:${server.localPort}"
+    private val log: MutableList<String> = Collections.synchronizedList(ArrayList())
+    private val services = ArrayList<ServiceController<out ListenService>>()
+    @Volatile private var down = false
+    /** 网址里的签名，每次打开一集都不同 */
+    private val signs = java.util.concurrent.atomic.AtomicInteger()
+    private var length = 600_000
+
+    @Before fun setUp() {
+        Browser.init(app)
+        ShadowTextToSpeech.addLanguageAvailability(Locale.SIMPLIFIED_CHINESE)
+        ShadowMediaPlayer.setMediaInfoProvider { ShadowMediaPlayer.MediaInfo(length, 200) }
+        thread(isDaemon = true) { while (!server.isClosed) runCatching { server.accept() }.getOrNull()?.let { s -> thread(isDaemon = true) { runCatching { s.use { serve(it) } } } } }
+    }
+    @After fun tearDown() { services.forEach { runCatching { it.destroy() } }; server.close(); ShadowTextToSpeech.reset() }
+
+    private fun serve(s: java.net.Socket) {
+        val i = s.getInputStream(); val head = StringBuilder()
+        while (!head.endsWith("\r\n\r\n")) { val c = i.read(); if (c < 0) return; head.append(c.toChar()) }
+        val path = head.lines()[0].split(" ")[1]; log.add(path)
+        if (down) return
+        fun html(t: String) = Triple(200, "text/html; charset=utf-8", "<html><body>$t</body></html>".toByteArray())
+        val (code, type, body) = when {
+            path.startsWith("/s?") -> html("<div class='item'><a href='/book'>三体</a><i>主播甲</i><p>有声剧</p></div>")
+            path == "/book" -> html("<ul>" + (1..30).joinToString("") { "<li><a href='/play/$it'>第${it}集</a></li>" } + "</ul>")
+            path.startsWith("/play/") -> html("<audio id='a' src='/file/${path.substringAfterLast('/')}.mp3?sign=${signs.incrementAndGet()}'></audio>")
+            path.startsWith("/file/") -> Triple(200, "audio/mpeg", ByteArray(5_000) { 1 })
+            path == "/login.mp3" -> html("请先登录")
+            else -> Triple(404, "text/plain", ByteArray(0))
+        }
+        s.getOutputStream().run { write("HTTP/1.1 $code X\r\nContent-Type: $type\r\nSet-Cookie: sid=abc; Path=/\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray()); write(body); flush() }
+    }
+
+    private fun source(name: String, id: String = "", change: JSONObject.() -> Unit = {}) = JSONObject()
+        .put("bookSourceUrl", base + id).put("bookSourceName", name).put("bookSourceType", 1).put("searchUrl", "/s?q={{key}}").put("header", "{\"Referer\":\"http://ref/\"}")
+        .put("ruleSearch", JSONObject().put("bookList", ".item").put("name", "a@text").put("author", "i@text").put("bookUrl", "a@href").put("intro", "p@text"))
+        .put("ruleToc", JSONObject().put("chapterList", "li").put("chapterName", "a@text").put("chapterUrl", "a@href"))
+        .put("ruleContent", JSONObject().put("content", "#a@src")).apply(change)
+
+    private fun parse(vararg j: JSONObject) = BookSource.parse(JSONArray(j.toList()).toString()) { "" }
+    private fun settle(cond: () -> Boolean = { true }) { val end = System.currentTimeMillis() + 15_000; do { main.idleFor(20, TimeUnit.MILLISECONDS); Thread.sleep(10); main.idle() } while (!cond() && System.currentTimeMillis() < end); assertTrue("等不到", cond()) }
+    private fun pass(s: Long) { repeat(s.toInt()) { main.idleFor(1, TimeUnit.SECONDS) } }
+    private fun shot(a: Activity, name: String) {
+        val dir = System.getProperty("shots").orEmpty().ifEmpty { return }
+        val v = a.window.decorView; val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888); v.draw(Canvas(b))
+        File(dir).mkdirs(); File(dir, "$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    private fun startService(): ListenService {
+        val i = shadowOf(app).nextStartedService ?: error("没有启动服务")
+        @Suppress("UNCHECKED_CAST") val c = Class.forName(i.component!!.className) as Class<ListenService>
+        val s = services.lastOrNull()?.takeIf { it.get().javaClass == c && ListenService.current === it.get() && Listening.active } ?: Robolectric.buildService(c, i).create().also { services.add(it) }
+        s.withIntent(i).startCommand(0, 1)
+        return s.get()
+    }
+    private fun ListenService.player() = AudioService::class.java.getDeclaredField("player").apply { isAccessible = true }.get(this) as MediaPlayer?
+    private fun url(s: ListenService) = shadowOf(s.player()).sourceUri.toString()
+    private fun add(vararg s: JSONObject): String { sources.import(parse(*s)); return SourceClient(parse(s[0])[0]).let { c -> c.search("三体")[0].let { r -> books.addWeb(r, c.info(r)).id } } }
+    private fun playing(s: ListenService, chapter: Int) = s.player()?.isPlaying == true && Listening.chapter == chapter && !Listening.waiting
+
+    @Test fun findsTheAudioAddress() {
+        fun f(s: String) = Media.find(s, "http://h.com/a/b")
+        assertEquals("http://h.com/x.mp3", f("/x.mp3")); assertEquals("https://x.com/a b.mp3".replace(" ", "%20"), f("https://x.com/a%20b.mp3"))
+        assertEquals("https://x.com/1.m4a,{\"headers\":{\"Referer\":\"r\"}}", f("https://x.com/1.m4a,{\"headers\":{\"Referer\":\"r\"}}"))
+        assertEquals("http://h.com/a/1.mp3?a=1&b=2", f("<div><audio controls src=\"1.mp3?a=1&amp;b=2\"></audio></div>"))
+        assertEquals("https://x.com/1.m3u8?k=1", f("{\"code\":0,\"data\":{\"url\":\"https:\\/\\/x.com\\/1.m3u8?k=1\"}}"))
+        assertNull(f("没有")); assertNull(f("")); assertTrue(Media.isList("http://x/1.m3u8?a=.mp3")); assertFalse(Media.isList("http://x/1.mp3"))
+        // 规则取不出东西，但浏览器抓到了音频网址
+        val s = source("抓", "/x") { getJSONObject("ruleContent").put("content", ".none@src").put("sourceRegex", ".*mp3.*") }
+        Browser.engine = { _, _, _, _, _ -> Browser.Page("http://h.com/", "https://x.com/got.mp3") }
+        try { assertEquals("https://x.com/got.mp3", SourceClient(parse(s)[0]).audio(emptyMap(), emptyMap(), WebChapter("一", "$base/play/1", false), null)) } finally { Browser.engine = null }
+        assertEquals("不是小说、漫画或有声书", parse(source("x") { put("bookSourceType", 3) })[0].unsupported)
+    }
+
+    @Test fun playsOneEpisodeAfterAnother() {
+        val id = add(source("甲")); assertEquals(Kind.AUDIO, books.list()[0].kind)
+        val a = Robolectric.buildActivity(AudioActivity::class.java, AudioActivity.intent(app, id, true)).setup().get()
+        val s = startService(); settle { playing(s, 0) }
+        val data = url(s)
+        assertTrue(data, "/file/1.mp3?sign=1" in data)
+        pass(40); settle { log.any { it.startsWith("/file/2.mp3") } } // 提前下载下一集
+        assertEquals(40_000, books.progress(id)!!.offset, 11_000); assertEquals("第 1 / 30 集", a.findViewById<TextView>(R.id.chapter_count).text); assertEquals("10:00", a.findViewById<TextView>(R.id.length).text)
+        shot(a, "40-audio")
+        a.findViewById<View>(R.id.forward).performClick(); pass(1); assertEquals(71_000, Listening.position, 3_000)
+        a.findViewById<View>(R.id.rewind).performClick(); pass(1); assertEquals(57_000, Listening.position, 3_000)
+        // 暂停后再播，还在原处
+        a.findViewById<View>(R.id.play).performClick(); assertFalse(Listening.playing); val at = Listening.position; pass(20); assertEquals(at, Listening.position)
+        a.findViewById<View>(R.id.play).performClick(); pass(2); assertTrue(Listening.position in at..at + 4_000)
+        // 放完一集接下一集；下一集已经下载好，不再联网
+        Listening.seek(598_000); pass(4); settle { playing(s, 1) }
+        assertTrue(url(s).startsWith("file:")); assertEquals(1, log.count { it.startsWith("/file/2.mp3") })
+        assertEquals("第2集", a.findViewById<TextView>(R.id.chapter_title).text.toString())
+        Listening.next(); settle { playing(s, 2) }; Listening.previous(); settle { playing(s, 1) }
+        // 最后一集放完就退出，进度是 100%
+        Listening.playAudio(app, id, 29, 0); startService(); settle { playing(s, 29) }; Listening.seek(598_000); pass(4); settle { !Listening.active }
+        assertEquals(1f, books.progress(id)!!.percent, 0.001f)
+    }
+    private fun assertEquals(want: Int, got: Int, near: Int) = assertTrue("$got 应该接近 $want", kotlin.math.abs(want - got) <= near)
+    private fun assertEquals(want: Int, got: Int) = Assert.assertEquals(want.toLong(), got.toLong())
+
+    @Test fun reconnectsWhereItStopped() {
+        val id = add(source("甲")); val a = Robolectric.buildActivity(AudioActivity::class.java, AudioActivity.intent(app, id)).setup().get()
+        assertEquals(null, shadowOf(app).peekNextStartedService())
+        a.findViewById<View>(R.id.play).performClick(); val s = startService(); settle { playing(s, 0) }; pass(50)
+        // 网址失效：重新取一个，从原来的位置接着放
+        val first = s.player(); val old = url(s); shadowOf(first).invokeErrorListener(1, -1004); settle { s.player() !== first && playing(s, 0) }
+        assertTrue("/file/1.mp3?sign=" in url(s)); assertNotEquals(old, url(s)); pass(2); assertEquals(52_000, Listening.position, 4_000)
+        // 断网时有的手机会说放完了：不能跳到下一集
+        val second = s.player(); shadowOf(second).invokeCompletionListener(); settle { s.player() !== second && playing(s, 0) }; assertEquals(52_000, Listening.position, 5_000)
+        // 又停在同一处，说明文件真的只有这么长
+        shadowOf(s.player()).invokeCompletionListener(); settle { playing(s, 1) }
+        // 卡住不动也算断了
+        pass(5); val third = s.player(); shadowOf(third).doStop(); pass(40); settle { s.player() !== third && playing(s, 1) }
+        // 一直连不上：试几次，告诉用户，进度还在；网好了再按播放就行
+        Listening.seek(100_000); pass(2); down = true; ShadowAlertDialog.reset(); File(app.cacheDir, "comic").deleteRecursively()
+        shadowOf(s.player()).invokeErrorListener(1, -1004)
+        var n = 0; while (Listening.playing && n++ < 80) { pass(1); Thread.sleep(30) }
+        assertFalse(Listening.playing); assertTrue(Listening.active); val d = ShadowAlertDialog.getLatestAlertDialog(); assertTrue(shadowOf(d).message.toString().contains("进度已保存"))
+        assertEquals(101_000, books.progress(id)!!.offset, 4_000); assertEquals(1, books.progress(id)!!.chapter)
+        down = false; d.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick(); settle { playing(s, 1) }; pass(1); assertEquals(102_000, Listening.position, 5_000)
+    }
+
+    @Test fun sharesTheSpeakerWithReadingAndCalls() {
+        val id = add(source("甲")); val f = File(app.cacheDir, "小说.txt").also { it.writeText("第1章 甲\n" + "正文一句。".repeat(50)) }
+        val novel = books.import(app.contentResolver, Uri.fromFile(f)).id
+        Listening.play(app, novel, 0, 0); val t = startService(); settle { Listening.end > 0 }; Listening.setTimer(30)
+        Listening.playAudio(app, id, 0, 0); val s = startService(); settle { playing(s, 0) }
+        services[0].destroy(); main.idle(); assertTrue("朗读晚一点退出，不能影响有声书", Listening.active && Listening.playing && Listening.bookId == id && Listening.audio); assertEquals(0, Listening.timerMinutes); assertNotSame(t, s)
+        // 来电暂停，挂断接着放；通知声不停
+        val audio = app.getSystemService(AudioManager::class.java); val fake = shadowOf(audio)
+        fun focus(c: Int) { fake.lastAudioFocusRequest.listener.onAudioFocusChange(c); main.idle() }
+        focus(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK); pass(3); assertTrue(s.player()!!.isPlaying)
+        audio.mode = AudioManager.MODE_IN_CALL; focus(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT); assertFalse(s.player()!!.isPlaying); assertFalse(Listening.playing)
+        audio.mode = AudioManager.MODE_NORMAL; focus(AudioManager.AUDIOFOCUS_GAIN); assertTrue(s.player()!!.isPlaying)
+        app.sendBroadcast(Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY)); main.idle(); assertFalse("拔耳机", Listening.playing); Listening.toggle(); main.idle(); assertTrue(Listening.playing)
+        // 播放条打开的是有声书；定时到点退出
+        val shelf = Robolectric.buildActivity(ShelfActivity::class.java).setup().get(); main.idle(); shelf.findViewById<View>(R.id.player_open).performClick()
+        assertEquals(AudioActivity::class.java.name, shadowOf(shelf).nextStartedActivity.component!!.className)
+        Listening.setTimer(15); pass(14 * 60); if (Listening.chapter > 0) settle { Listening.playing }; assertTrue(Listening.active); pass(70); assertFalse(Listening.active)
+        // 反过来，开始朗读时有声书退出
+        Listening.playAudio(app, id, 0, 0); startService(); settle { Listening.playing }; Listening.play(app, novel, 0, 0); startService(); settle { Listening.end > 0 }
+        assertFalse(Listening.audio); assertEquals(novel, Listening.bookId)
+    }
+
+    @Test fun pausedBeforeItIsReadyStaysPaused() {
+        val id = add(source("甲")); Listening.playAudio(app, id, 3, 90_000); val s = startService(); Listening.toggle()
+        settle(); pass(3); settle(); assertFalse(Listening.playing); assertNull(s.player()?.takeIf { it.isPlaying }); assertEquals(3, Listening.chapter)
+        Listening.toggle(); settle { playing(s, 3) }; pass(1); assertEquals(91_000, Listening.position, 3_000)
+        Listening.toggle(); Listening.next(); settle(); assertFalse(Listening.playing); assertEquals(4, Listening.chapter); Listening.toggle(); settle { playing(s, 4) }; assertEquals(1_000, Listening.position, 2_000)
+    }
+
+    @Test fun cachesForOffline() {
+        val id = add(source("甲")); val b = books.open(id) as WebBook
+        b.download(0, true) { false }; val t = b.track(0); assertFalse(t.remote); assertEquals("file", t.uri.scheme); WebBook.trim(app, 0); assertEquals(5_000, File(b.track(0).uri.path!!).length().toInt())
+        val r = b.track(1); assertTrue(r.remote); assertEquals("http://ref/", r.headers["Referer"]); assertEquals("sid=abc", r.headers["Cookie"]); assertTrue(r.headers["User-Agent"]!!.startsWith("Mozilla"))
+        assertTrue(runCatching { b.download(2, true) { true } }.isFailure); assertTrue(b.track(2).remote)
+        fun bad(c: String) = runCatching { SourceClient(parse(source("x"))[0]).download(c, File(app.cacheDir, "t")) { false } }.exceptionOrNull()!!.message
+        assertEquals("下载到的不是音频", bad("$base/login.mp3")); assertEquals("这一集是分段播放的，不能缓存", bad("$base/file/a.m3u8"))
+        // 书架上长按缓存
+        Prefs.get(app).shelf = Kind.AUDIO.ordinal
+        val a = Robolectric.buildActivity(ShelfActivity::class.java).setup().get(); main.idle(); val g = a.findViewById<GridView>(R.id.grid); assertEquals(1, g.adapter.count); shot(a, "41-shelf-audio")
+        g.onItemLongClickListener!!.onItemLongClick(g, g.getChildAt(0), 0, 0); shadowOf(ShadowAlertDialog.getLatestAlertDialog()).clickOnItem(4)
+        settle { org.robolectric.shadows.ShadowToast.getTextOfLatestToast() == "已缓存 20 集" }; down = true; assertFalse((books.open(id) as WebBook).track(19).remote)
+        books.delete(id); assertFalse(File(app.filesDir, "books/$id").exists())
+    }
+
+    @Test fun switchesAudioSource() {
+        val id = add(source("甲"), source("乙", "/b"), source("没有声音", "/c") { getJSONObject("ruleContent").put("content", ".none@src") }); books.saveProgress(id, 6, 50_000, 0.2f)
+        val a = Robolectric.buildActivity(AudioActivity::class.java, AudioActivity.intent(app, id)).setup().get()
+        a.findViewById<View>(R.id.source).performClick(); val d = ShadowAlertDialog.getLatestAlertDialog() as android.app.AlertDialog
+        val l = d.findViewById<ListView>(R.id.choices); settle { d.findViewById<TextView>(R.id.status).text.startsWith("找到 2") }
+        fun pick(n: String) = shadowOf(l).performItemClick((0 until l.adapter.count).first { l.adapter.getView(it, null, l).findViewById<TextView>(R.id.name).text.toString() == n })
+        pick("没有声音"); settle { ShadowAlertDialog.getLatestAlertDialog() !== d }; assertEquals("甲", (books.open(id) as WebBook).sourceName)
+        (ShadowAlertDialog.getLatestAlertDialog() as android.app.AlertDialog).getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick(); main.idle()
+        pick("乙"); settle { (books.open(id) as WebBook).sourceName == "乙" }; assertEquals(6, books.progress(id)!!.chapter); assertEquals("第 7 / 30 集", a.findViewById<TextView>(R.id.chapter_count).text); assertEquals("00:00", a.findViewById<TextView>(R.id.position).text)
+    }
+
+    @Test fun keepsThePlaceWhenLeavingAndSwitching() {
+        val id = add(source("甲"), source("乙", "/b")); Listening.playAudio(app, id, 2, 30_000); val s = startService(); settle { playing(s, 2) }
+        main.idleFor(4_500, TimeUnit.MILLISECONDS); Listening.stop(); assertEquals(34_500, books.progress(id)!!.offset, 900) // 退出时精确记到这一刻
+        // 跳到别的集时马上按下一集，是从新的那集算
+        Listening.playAudio(app, id, 9, 0); val s2 = startService(); Listening.next(); settle { s2.player()?.isPlaying == true }; val c = Listening.chapter; assertTrue("$c", c == 9 || c == 10)
+        // 边播边换源：新书源从这一集开头放，不会被旧的进度盖掉
+        pass(5); val a = Robolectric.buildActivity(AudioActivity::class.java, AudioActivity.intent(app, id)).setup().get(); shadowOf(app).clearStartedServices()
+        a.findViewById<View>(R.id.source).performClick(); val d = ShadowAlertDialog.getLatestAlertDialog() as android.app.AlertDialog
+        val l = d.findViewById<ListView>(R.id.choices); settle { d.findViewById<TextView>(R.id.status).text.startsWith("找到 1") }
+        shadowOf(l).performItemClick((0 until l.adapter.count).first { l.adapter.getView(it, null, l).findViewById<TextView>(R.id.name).text.toString() == "乙" })
+        settle { shadowOf(app).peekNextStartedService() != null }; assertEquals(c, books.progress(id)!!.chapter); assertEquals(0, books.progress(id)!!.offset)
+        val s3 = startService(); settle { playing(s3, c) }; assertNotSame(s2, s3); assertEquals("乙", (books.open(id) as WebBook).sourceName)
+    }
+
+    // ---- 手机里的音频 ----
+
+    @Test fun groupsFoldersIntoBooks() {
+        fun g(vararg p: String) = AudioFolder.group(p.map { AudioFolder.Item(it, Uri.parse("content://x/$it")) }, "书").map { (n, l) -> n to l.map { it.path } }
+        assertEquals(listOf("书" to listOf("第1集.mp3", "第2集.mp3", "第10集.mp3")), g("第10集.mp3", "第2集.mp3", "第1集.mp3"))
+        assertEquals("分碟的还是一本", listOf("书" to listOf("CD1/01.mp3", "CD2/01.mp3", "CD10/01.mp3")), g("CD10/01.mp3", "CD2/01.mp3", "CD1/01.mp3"))
+        assertEquals(listOf("三体", "斗破"), g("斗破/1.mp3", "三体/1.mp3", "三体/2.mp3").map { it.first }); assertEquals(emptyList<Any>(), g())
+        assertTrue(AudioFolder.isAudio("a.MP3") && AudioFolder.isAudio("b.m4b") && !AudioFolder.isAudio("c.txt") && !AudioFolder.isAudio("mp3"))
+        assertTrue(AudioFolder.compare("a007", "a7b") < 0 && AudioFolder.compare("a", "a") == 0 && AudioFolder.compare("99999999999999999999", "100000000000000000000") < 0)
+    }
+
+    @Test fun playsAFolderOnThePhone() {
+        val items = (1..3).map { AudioFolder.Item("第${it}回.mp3", Uri.parse("content://media/$it")) }
+        val m = books.addAudio(AudioFolder.Found("tree\nx", "评书", items)); books.saveProgress(m.id, 1, 5_000, 0.3f); books.rename(m.id, "我的评书")
+        assertEquals(1, books.list().size); books.addAudio(AudioFolder.Found("tree\nx", "评书", items + AudioFolder.Item("第4回.mp3", Uri.parse("content://media/4"))))
+        assertEquals("再选一次是更新，不会多一本", listOf("我的评书" to 4), books.list().map { it.title to it.chapters }); assertEquals(1, books.progress(m.id)!!.chapter)
+        val a = Robolectric.buildActivity(AudioActivity::class.java, AudioActivity.intent(app, m.id)).setup().get()
+        assertEquals("第2回", a.findViewById<TextView>(R.id.chapter_title).text.toString()); assertEquals(View.INVISIBLE, a.findViewById<View>(R.id.source).visibility)
+        a.findViewById<View>(R.id.play).performClick(); val s = startService(); settle { playing(s, 1) }; pass(1); assertEquals(6_000, Listening.position, 2_500)
+        // 文件被删了：说明原因，不反复重试
+        shadowOf(s.player()).invokeErrorListener(1, 0); settle { !Listening.playing }; assertTrue(shadowOf(ShadowAlertDialog.getLatestAlertDialog()).message.toString().contains("打不开"))
+        a.findViewById<View>(R.id.btn_toc).performClick(); val l = (ShadowAlertDialog.getLatestAlertDialog() as android.app.AlertDialog).listView; assertEquals(4, l.adapter.count)
+        shadowOf(l).performItemClick(3); startService(); settle { playing(s, 3) }; Prefs.get(app).audioSpeed = 1.5f; Listening.speedChanged(); assertEquals("1.5 倍", a.findViewById<TextView>(R.id.btn_speed_text).text.toString().let { a.onListeningChanged(); a.findViewById<TextView>(R.id.btn_speed_text).text.toString() })
+    }
+
+    @Test fun clockText() { assertEquals("00:05", AudioActivity.clock(5_900)); assertEquals("59:59", AudioActivity.clock(3_599_000)); assertEquals("1:00:00", AudioActivity.clock(3_600_000)) }
+}

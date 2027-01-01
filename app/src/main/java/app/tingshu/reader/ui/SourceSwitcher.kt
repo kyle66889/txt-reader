@@ -74,7 +74,7 @@ class SourceSwitcher(private val a: Activity, private val book: WebBook, private
             val view = v ?: a.layoutInflater.inflate(R.layout.item_switch, parent, false)
             val r = found.getOrNull(i - 1)
             view.findViewById<TextView>(R.id.name).text = r?.source?.name ?: book.sourceName
-            view.findViewById<TextView>(R.id.latest).text = if (r == null) (if (form) "点这里登录或设置 · " else "") + "共 ${book.chapters.size} 章 · ${book.chapters.last().title}" else listOfNotNull(if (r.author.isEmpty()) "作者不详" else null, if (r.latest.isEmpty()) "没有最新章节信息" else "最新：${r.latest}").joinToString(" · ")
+            view.findViewById<TextView>(R.id.latest).text = if (r == null) (if (form) "点这里登录或设置 · " else "") + "共 ${book.chapters.size} ${book.meta.kind.unit} · ${book.chapters.last().title}" else listOfNotNull(if (r.author.isEmpty()) "作者不详" else null, if (r.latest.isEmpty()) "没有最新章节信息" else "最新：${r.latest}").joinToString(" · ")
             view.findViewById<View>(R.id.current).visibility = if (r == null) View.VISIBLE else View.GONE
             return view
         }
@@ -92,7 +92,11 @@ class SourceSwitcher(private val a: Activity, private val book: WebBook, private
                 val i = Tidy.align(book.chapters.map { it.title }, at, info.chapters.map { it.title })
                 val about = mapOf("name" to book.meta.title, "author" to book.meta.author, "bookUrl" to r.bookUrl)
                 val next = info.chapters.getOrNull(i + 1)?.url
-                if (book.meta.kind == Kind.COMIC) c.pictures(about, info.vars, info.chapters[i], next) else c.content(about, info.vars, info.chapters[i], next)
+                when (book.meta.kind) {
+                    Kind.COMIC -> c.pictures(about, info.vars, info.chapters[i], next)
+                    Kind.AUDIO -> c.audio(about, info.vars, info.chapters[i], next)
+                    else -> c.content(about, info.vars, info.chapters[i], next)
+                }
                 info to i
             }
             main.post {

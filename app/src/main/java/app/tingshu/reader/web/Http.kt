@@ -108,7 +108,18 @@ object Http {
     }
     private fun uri(url: String) = URI(url.substringBefore(",").trim().let { if (it.startsWith("http", true)) it else "http://$it" })
 
-    fun fetch(r: Request, timeout: Int = 15_000, follow: Boolean = true): Response {
+    /** 让系统播放器带上和我们自己请求时一样的请求头 */
+    fun playerHeaders(r: Request): Map<String, String> {
+        val h = LinkedHashMap<String, String>()
+        h["User-Agent"] = AGENT
+        for ((k, v) in r.headers) if (!k.equals("Cookie", true) && !k.equals("Accept-Encoding", true) && !k.equals("proxy", true) && !k.equals("Host", true)) { h.keys.removeAll { it.equals(k, true) }; h[k] = v }
+        val own = if (Browser.locked(r.url, r.owner)) emptyMap() else runCatching { cookies(r.url).associate { it.name to it.value } }.getOrDefault(emptyMap())
+        (own + pairs(r.headers.entries.firstOrNull { it.key.equals("Cookie", true) }?.value.orEmpty())).let { if (it.isNotEmpty()) h["Cookie"] = it.entries.joinToString("; ") { (k, v) -> "$k=$v" } }
+        return h
+    }
+
+    /** [into] 不为空时，成功的内容交给它边收边存，不放进内存 */
+    fun fetch(r: Request, timeout: Int = 15_000, follow: Boolean = true, into: ((java.io.InputStream, String) -> Unit)? = null): Response {
         var url = r.url
         var method = r.method
         var body = r.bodyBytes()
@@ -145,6 +156,7 @@ object Http {
                     if (code != 307 && code != 308) { method = "GET"; body = null }
                     return@repeat
                 }
+                if (into != null && code < 400) { c.inputStream.use { into(it, c.contentType.orEmpty()) }; return Response(url, code, head, "") }
                 val bytes = (if (code >= 400) c.errorStream else c.inputStream)?.use { s ->
                     val out = ByteArrayOutputStream(); val buf = ByteArray(1 shl 14)
                     while (true) { val n = s.read(buf); if (n < 0) break; out.write(buf, 0, n); if (out.size() > MAX) throw IOException("网页太大") }

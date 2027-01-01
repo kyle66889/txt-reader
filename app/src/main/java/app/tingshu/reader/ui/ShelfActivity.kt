@@ -25,6 +25,7 @@ import app.tingshu.reader.data.*
 import app.tingshu.reader.tts.Listening
 import app.tingshu.reader.web.HttpException
 import app.tingshu.reader.web.Kind
+import app.tingshu.reader.web.RuleException
 import app.tingshu.reader.web.WebBook
 import java.io.File
 import java.util.concurrent.Executors
@@ -54,14 +55,14 @@ class ShelfActivity : Activity(), Listening.Listener {
         for (k in Kind.entries) tabs.addView(TextView(this).apply {
             text = k.label; gravity = android.view.Gravity.CENTER_VERTICAL
             val dp = resources.displayMetrics.density
-            setPadding((10 * dp).toInt(), 0, (10 * dp).toInt(), 0)
+            setPadding((8 * dp).toInt(), 0, (8 * dp).toInt(), 0)
             background = null
             setOnClickListener { if (kind != k) { kind = k; prefs.shelf = k.ordinal; selected = null; refresh(); this@ShelfActivity.findViewById<GridView>(R.id.grid).setSelection(0) } }
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
         findViewById<View>(R.id.search).setOnClickListener { startActivity(SearchActivity.intent(this, kind)) }
         findViewById<View>(R.id.empty_search).setOnClickListener { startActivity(SearchActivity.intent(this, kind)) }
-        findViewById<View>(R.id.resume).setOnClickListener { recent?.let { open(it) } }
-        findViewById<View>(R.id.empty_add).setOnClickListener { pickFiles() }
+        findViewById<View>(R.id.resume).setOnClickListener { recent?.let { if (it.kind == Kind.AUDIO) startActivity(AudioActivity.intent(this, it.id, true)) else open(it) } }
+        findViewById<View>(R.id.empty_add).setOnClickListener { if (kind == Kind.AUDIO) chooseSource() else pickFiles() }
         findViewById<View>(R.id.empty_folder).setOnClickListener { chooseFolder() }
         findViewById<GridView>(R.id.grid).apply {
             emptyView = this@ShelfActivity.findViewById(R.id.empty)
@@ -72,7 +73,7 @@ class ShelfActivity : Activity(), Listening.Listener {
         findViewById<View>(R.id.manage).setOnClickListener { select(if (selected == null) emptySet() else null) }
         findViewById<View>(R.id.shelf_all).setOnClickListener { select(if (selected?.size == books.size) emptySet() else books.mapTo(HashSet()) { it.id }) }
         findViewById<View>(R.id.delete_selected).setOnClickListener { books.filter { it.id in selected.orEmpty() }.let { if (it.isNotEmpty()) confirmDelete(it) } }
-        findViewById<View>(R.id.player_open).setOnClickListener { Listening.bookId?.let { startActivity(ReaderActivity.intent(this, it)) } }
+        findViewById<View>(R.id.player_open).setOnClickListener { Listening.bookId?.let { id -> startActivity(bookIntent(this, id, if (Listening.audio) Kind.AUDIO else Kind.NOVEL)) } }
         findViewById<View>(R.id.player_toggle).setOnClickListener { Listening.toggle() }
         findViewById<View>(R.id.player_exit).setOnClickListener { Listening.stop() }
         if (state == null) handleIntent(intent)
@@ -98,13 +99,13 @@ class ShelfActivity : Activity(), Listening.Listener {
         show(R.id.shelf_title, s != null); show(R.id.tabs, s == null)
         Kind.entries.forEachIndexed { i, k -> (tabs.getChildAt(i) as TextView).apply {
             isSelected = k == kind
-            textSize = if (isSelected) 24f else 17f; setTextColor(getColor(if (isSelected) R.color.ink else R.color.dim))
+            textSize = if (isSelected) 23f else 16f; setTextColor(getColor(if (isSelected) R.color.ink else R.color.dim))
             typeface = if (isSelected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         } }
         findViewById<TextView>(R.id.manage).text = if (s == null) "管理" else "完成"
         findViewById<TextView>(R.id.shelf_all).text = if (s != null && s.size == books.size) "全不选" else "全选"
         showRecent()
-        show(R.id.manage, books.isNotEmpty()); show(R.id.add, s == null && kind == Kind.NOVEL); show(R.id.search, s == null); show(R.id.shelf_all, s != null); show(R.id.delete_selected, s != null)
+        show(R.id.manage, books.isNotEmpty()); show(R.id.add, s == null && kind != Kind.COMIC); show(R.id.search, s == null); show(R.id.shelf_all, s != null); show(R.id.delete_selected, s != null)
         findViewById<TextView>(R.id.delete_selected).apply {
             isEnabled = !s.isNullOrEmpty(); alpha = if (isEnabled) 1f else 0.4f
             text = if (isEnabled) "删除 ${s!!.size} 本" else "删除"
@@ -141,7 +142,7 @@ class ShelfActivity : Activity(), Listening.Listener {
         findViewById<TextView>(R.id.player_chapter).text = Listening.chapterTitle
         findViewById<ImageButton>(R.id.player_toggle).apply {
             setImageResource(if (Listening.playing) R.drawable.ic_pause else R.drawable.ic_play)
-            contentDescription = if (Listening.playing) "暂停" else "继续朗读"
+            contentDescription = if (Listening.playing) "暂停" else "继续"
         }
         if (listeningBook != Listening.bookId) { listeningBook = Listening.bookId; refresh() }
     }
@@ -170,17 +171,23 @@ class ShelfActivity : Activity(), Listening.Listener {
         val (b, p) = at ?: return
         findViewById<CoverView>(R.id.resume_cover).show(b.title, "", store.cover(b.id))
         findViewById<TextView>(R.id.resume_title).text = b.title
-        findViewById<TextView>(R.id.resume_info).text = "看到第 ${p.chapter + 1} / ${b.chapters} ${if (b.kind == Kind.COMIC) "话" else "章"} · %.1f%%".format(p.percent * 100)
+        findViewById<TextView>(R.id.resume_go).text = "接着${b.kind.verb}"
+        findViewById<TextView>(R.id.resume_info).text = "${b.kind.verb}到第 ${p.chapter + 1} / ${b.chapters} ${b.kind.unit} · %.1f%%".format(p.percent * 100)
         findViewById<ProgressBar>(R.id.resume_bar).progress = (p.percent * 1000).toInt()
     }
 
     /** 每个书架空着的时候说的话不一样 */
     private fun showEmpty() {
-        val novel = kind == Kind.NOVEL
-        findViewById<TextView>(R.id.empty_title).text = if (novel) "还没有小说" else "还没有漫画"
-        findViewById<TextView>(R.id.empty_text).text = if (novel) "从手机里选 TXT 小说，会自动分好章节" else "先在“书源”里导入漫画的书源，再搜漫画名。\n应用不自带书源。"
-        for (id in intArrayOf(R.id.empty_add, R.id.empty_folder)) findViewById<View>(id).visibility = if (novel) View.VISIBLE else View.GONE
-        findViewById<TextView>(R.id.empty_search).text = if (novel) "网上搜书" else "搜漫画"
+        findViewById<View>(R.id.add).contentDescription = if (kind == Kind.AUDIO) "添加音频文件夹" else "导入 TXT"
+        findViewById<TextView>(R.id.empty_title).text = if (kind == Kind.AUDIO) "书架还空着" else "还没有${kind.label}"
+        findViewById<TextView>(R.id.empty_text).text = when (kind) {
+            Kind.NOVEL -> "从手机里选 TXT 小说，会自动分好章节"
+            Kind.COMIC -> "先在“书源”里导入漫画的书源，再搜漫画名。\n应用不自带书源。"
+            Kind.AUDIO -> "选手机里放音频的文件夹，一个文件夹是一本书。\n也可以导入有声书的书源，再搜书名。应用不自带书源。"
+        }
+        findViewById<TextView>(R.id.empty_add).apply { text = if (kind == Kind.AUDIO) "选择音频文件夹" else "选择 TXT 文件"; visibility = if (kind == Kind.COMIC) View.GONE else View.VISIBLE }
+        findViewById<View>(R.id.empty_folder).visibility = if (kind == Kind.NOVEL) View.VISIBLE else View.GONE
+        findViewById<TextView>(R.id.empty_search).text = when (kind) { Kind.NOVEL -> "网上搜书"; Kind.COMIC -> "搜漫画"; Kind.AUDIO -> "搜有声书" }
     }
 
     private val adapter = object : BaseAdapter() {
@@ -196,8 +203,8 @@ class ShelfActivity : Activity(), Listening.Listener {
             val p = store.progress(b.id)
             view.findViewById<TextView>(R.id.info).text = when {
                 Listening.bookId == b.id -> "正在听"
-                p == null -> "未读 · ${b.chapters}${if (b.kind == Kind.COMIC) "话" else "章"}"
-                b.kind == Kind.COMIC -> "看到 ${p.chapter + 1}/${b.chapters} 话"
+                p == null -> "未${if (b.kind == Kind.AUDIO) "听" else "读"} · ${b.chapters}${b.kind.unit}"
+                b.kind != Kind.NOVEL -> "${b.kind.verb}到 ${p.chapter + 1}/${b.chapters} ${b.kind.unit}"
                 else -> "已读 %.1f%%".format(p.percent * 100)
             }
             return view
@@ -205,7 +212,7 @@ class ShelfActivity : Activity(), Listening.Listener {
     }
 
     private fun bookMenu(b: BookMeta) {
-        val web = if (b.web) arrayOf("更新目录", if (b.kind == Kind.COMIC) "缓存后面 $COMICS 话" else "缓存后面 100 章") else emptyArray()
+        val web = if (b.web) arrayOf("更新目录", "缓存后面 ${if (b.kind == Kind.NOVEL) 100 else MEDIA} ${b.kind.unit}") else emptyArray()
         AlertDialog.Builder(this).setTitle(b.title).setItems(arrayOf("重命名", "删除", "多选") + web) { _, w ->
             if (w == 3) { updateToc(b); return@setItems }
             if (w == 4) { cache(b); return@setItems }
@@ -230,7 +237,7 @@ class ShelfActivity : Activity(), Listening.Listener {
             main.post {
                 if (isDestroyed) return@post
                 busy.dismiss(); refresh()
-                toast(r.fold({ if (it > 0) "新增 $it 章" else "目录没有新章节" }, { "更新失败，网站没有响应或规则已失效" }))
+                toast(r.fold({ if (it > 0) "新增 $it ${b.kind.unit}" else "目录没有更新" }, { "更新失败，网站没有响应或规则已失效" }))
             }
         }
     }
@@ -242,14 +249,18 @@ class ShelfActivity : Activity(), Listening.Listener {
         net.execute {
             val book = store.open(b.id)
             val from = store.progress(b.id)?.chapter ?: 0
-            val range = if (book == null) IntRange.EMPTY else from until minOf(from + if (b.kind == Kind.COMIC) COMICS else 100, book.chapters.size)
-            var ok = 0; var bad = 0; var row = 0
+            val range = if (book == null) IntRange.EMPTY else from until minOf(from + if (b.kind == Kind.NOVEL) 100 else MEDIA, book.chapters.size)
+            var ok = 0; var bad = 0; var row = 0; var why = ""
             for (i in range) {
                 if (stop || isDestroyed || row >= 5) break // 连续失败说明网站不通，不再继续
-                if (runCatching { if (b.kind == Kind.COMIC) keep(book as WebBook, i) { stop || isDestroyed } else book!!.load(i) }.isSuccess) { ok++; row = 0 } else { bad++; row++ }
+                if (runCatching { when (b.kind) {
+                        Kind.COMIC -> keep(book as WebBook, i) { stop || isDestroyed }
+                        Kind.AUDIO -> (book as WebBook).download(i, true) { stop || isDestroyed }
+                        Kind.NOVEL -> book!!.load(i)
+                    } }.onFailure { e -> (e as? RuleException)?.message?.let { why = it } }.isSuccess) { ok++; row = 0 } else if (!stop) { bad++; row++ }
                 main.post { if (!isDestroyed) busy.setMessage("${i - from + 1}/${range.count()}") }
             }
-            main.post { if (!isDestroyed) { busy.dismiss(); toast("已缓存 $ok 章" + if (bad > 0) "，$bad 章失败" else "") } }
+            main.post { if (!isDestroyed) { busy.dismiss(); if (ok == 0 && why.isNotEmpty()) alert("没有缓存", "$why。") else toast("已缓存 $ok ${b.kind.unit}" + if (bad > 0) "，$bad ${b.kind.unit}失败" else "") } }
         }
     }
 
@@ -261,13 +272,13 @@ class ShelfActivity : Activity(), Listening.Listener {
 
     private fun confirmDelete(list: List<BookMeta>) {
         val one = list.singleOrNull()
-        val local = list.filter { !it.web }
+        val local = list.filter { !it.web && it.kind == Kind.NOVEL }
         val unknown = local.count { store.source(it.id) == null }
         val also = CheckBox(this).apply { text = "同时删除手机里的原 TXT 文件（无法恢复）"; textSize = 15f }
         val pad = (20 * resources.displayMetrics.density).toInt()
         val box = FrameLayout(this).apply { setPadding(pad, pad / 2, pad, 0); if (unknown < local.size) addView(also) }
         val note = when {
-            unknown == 0 -> if (local.size < list.size) "\n\n从网上加入的书，已缓存的章节会一起删除。" else ""
+            unknown == 0 -> (if (list.any { it.web }) "\n\n从网上加入的，已缓存的内容会一起删除。" else "") + if (list.any { !it.web && it.kind == Kind.AUDIO }) "\n\n手机里的音频文件不会删除。" else ""
             one != null -> "\n\n这本书没有记录原文件的位置，原 TXT 会留在手机里。想连原文件一起删，请先重新导入一次。"
             else -> "\n\n其中 $unknown 本没有记录原文件的位置，它们的原 TXT 会留在手机里。想连原文件一起删，请先重新导入一次。"
         }
@@ -313,7 +324,22 @@ class ShelfActivity : Activity(), Listening.Listener {
         if (Build.VERSION.SDK_INT >= 30) listOf("扫描Download（下载）文件夹" to { scanDownloads() }, "扫描其他文件夹" to { pickFolder() }) else listOf("扫描整个文件夹" to { pickFolder() })
 
     private fun menu(items: List<Pair<String, () -> Unit>>) { AlertDialog.Builder(this).setTitle("导入 TXT").setItems(items.map { it.first }.toTypedArray()) { _, w -> items[w].second() }.show() }
-    private fun chooseSource() = menu(listOf<Pair<String, () -> Unit>>("选择文件（可多选）" to { pickFiles() }) + folders)
+    /** 每个文件夹一本有声书，只记住位置，不复制文件 */
+    private fun scanAudio(tree: Uri) {
+        val busy = busy("正在找音频…")
+        io.execute {
+            val found = runCatching { AudioFolder.scan(contentResolver, tree) }.getOrDefault(emptyList())
+            val done = found.mapNotNull { runCatching { store.addAudio(it) }.getOrNull() }
+            main.post {
+                if (isDestroyed) return@post
+                busy.dismiss(); refresh()
+                if (done.isEmpty()) alert("没有找到音频", "这个文件夹里没有 MP3、M4A 等音频文件。")
+                else toast(if (done.size == 1) "已加入《${done[0].title}》，共 ${done[0].chapters} 集" else "已加入 ${done.size} 本有声书")
+            }
+        }
+    }
+
+    private fun chooseSource() = if (kind == Kind.AUDIO) launch(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), AUDIO_FOLDER) else menu(listOf<Pair<String, () -> Unit>>("选择文件（可多选）" to { pickFiles() }) + folders)
     private fun chooseFolder() { if (folders.size > 1) menu(folders) else pickFolder() }
 
     /** Android 11 起，选文件夹的界面不让选“下载”，只能由用户开启“所有文件访问权限”后直接读 */
@@ -346,6 +372,7 @@ class ShelfActivity : Activity(), Listening.Listener {
         // 系统设置页不返回结果，直接看有没有开启
         if (code == ALL_FILES) { if (Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()) scanDownloads() else toast("没有开启权限，可以改用“选择文件”"); return }
         if (result != RESULT_OK || data == null) return
+        if (code == AUDIO_FOLDER) { data.data?.let { keepAccess(it, data.flags); scanAudio(it) }; return }
         if (code == FILES) {
             val clip = data.clipData
             val uris = if (clip != null) (0 until clip.itemCount).map { clip.getItemAt(it).uri } else listOfNotNull(data.data)
@@ -523,8 +550,9 @@ class ShelfActivity : Activity(), Listening.Listener {
         const val FILES = 1
         const val FOLDER = 2
         const val ALL_FILES = 3
-        /** 漫画一次缓存多少话；图片大，不能像小说那样一下一百章 */
-        const val COMICS = 20
+        const val AUDIO_FOLDER = 4
+        /** 漫画和有声书一次缓存多少；文件大，不能像小说那样一下一百章 */
+        const val MEDIA = 20
         val io = Executors.newSingleThreadExecutor()!!
         val net = Executors.newSingleThreadExecutor()!!
     }

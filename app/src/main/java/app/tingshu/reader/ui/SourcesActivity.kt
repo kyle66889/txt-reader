@@ -76,7 +76,7 @@ class SourcesActivity : Activity() {
         findViewById<TextView>(R.id.title).text = if (all.isEmpty()) "书源" else "书源 ${all.size}"
         findViewById<CheckBox>(R.id.all).apply { isChecked = shown.isNotEmpty() && picked.size == shown.size; text = "全选（已选 ${picked.size} / ${shown.size}）" }
         findViewById<TextView>(R.id.filter).text = "筛选：${kind?.label ?: if (forms) FORMS else filter?.label ?: "全部"} ▾"
-        findViewById<TextView>(R.id.empty).text = "还没有书源\n\n点右上角“导入”，可以粘贴书源网址或内容，也可以选 JSON 文件。小说和漫画的书源都可以。应用不自带书源。"
+        findViewById<TextView>(R.id.empty).text = "还没有书源\n\n点右上角“导入”，可以粘贴书源网址或内容，也可以选 JSON 文件。小说、漫画和有声书的书源都可以。应用不自带书源。"
         vis(R.id.bar, all.isNotEmpty()); vis(R.id.check, all.isNotEmpty()); vis(R.id.empty, all.isEmpty()); vis(R.id.delete, picked.isNotEmpty())
         findViewById<TextView>(R.id.delete).text = "删除 ${picked.size} 个"
         adapter.notifyDataSetChanged()

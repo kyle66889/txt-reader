@@ -18,6 +18,7 @@ import android.provider.DocumentsContract.Document
 import android.provider.DocumentsProvider
 import android.view.View
 import android.widget.*
+import app.tingshu.reader.web.Kind
 import app.tingshu.reader.data.*
 import app.tingshu.reader.data.BookStore.SourceDeletion
 import app.tingshu.reader.ui.ShelfActivity
@@ -221,6 +222,24 @@ class ImportTest {
         val d = scanFromMenu(shelf())
         assertTrue("小说05.txt（已导入）" in d.names()); assertEquals(1, d.names().count { "已导入" in it })
         importOne("小说05.txt"); assertTrue(store.list()[0].bytes > 0); assertEquals(1, store.list().size)
+    }
+
+    /** 有声书架：空书架的按钮和右上角的加号都是选音频文件夹；删除时不动手机里的音频 */
+    @Test fun importsAnAudioFolder() {
+        for (n in listOf("第10集.mp3", "第2集.m4a", "第1集.mp3")) File(dir, n).writeText("x")
+        Prefs.get(app).shelf = Kind.AUDIO.ordinal
+        val a = shelf()
+        for (button in listOf(R.id.empty_add, R.id.add)) {
+            a.findViewById<View>(button).performClick()
+            val started = shadowOf(a).nextStartedActivityForResult.intent
+            assertEquals(Intent.ACTION_OPEN_DOCUMENT_TREE, started.action)
+            shadowOf(a).receiveResult(started, Activity.RESULT_OK, Intent().setData(tree).addFlags(3)); settle { store.list().isNotEmpty() && a.findViewById<GridView>(R.id.grid).count == 1 }
+        }
+        val b = store.list().single(); assertEquals(3, b.chapters); assertEquals(listOf("第1集", "第2集", "第10集"), store.open(b.id)!!.chapters.map { it.title })
+        assertTrue((store.open(b.id) as AudioBook).track(2).uri.toString().contains("%E7%AC%AC10%E9%9B%86.mp3"))
+        val g = a.findViewById<GridView>(R.id.grid); g.onItemLongClickListener!!.onItemLongClick(g, g.getChildAt(0), 0, 0); shadowOf(dialog).clickOnItem(1)
+        assertTrue(shadowOf(dialog).message.toString().contains("音频文件不会删除") || dialog.findViewById<TextView>(R.id.message)?.text?.contains("音频文件不会删除") == true)
+        dialog.ok.performClick(); settle { store.list().isEmpty() }; assertTrue(File(dir, "第10集.mp3").exists())
     }
 
     private fun scanFromMenu(a: Activity): AlertDialog {

@@ -70,6 +70,7 @@ class BookStore private constructor(private val context: Context) {
         }
         var meta = readMeta(dir)
         if (meta.web) { Browser.init(context); return WebBook(meta, list, dir, WebBook.cache(context, id)) }
+        if (meta.kind == Kind.AUDIO) return LocalAudio(meta, list, JSONArray(File(dir, "audio.json").readText()).let { a -> (0 until a.length()).map { a.getString(it) } })
         val file = File(dir, "text.u16")
         if (meta.lang.isEmpty()) meta = meta.copy(lang = language(middle(file))).also { writeMeta(dir, it) }
         // 逐字转换，字数不变，所以阅读位置在简体和繁体里是同一个
@@ -120,6 +121,20 @@ class BookStore private constructor(private val context: Context) {
 
         val text = try { TextDecoder.decode(bytes) } catch (e: OutOfMemoryError) { throw ImportException("文件太大，内存不足") }
         return save(id, name, "", "", text, bytes.size.toLong())
+    }
+
+    /** 把手机里一个文件夹的音频放上书架。再选一次同一个文件夹，就是更新目录 */
+    fun addAudio(f: AudioFolder.Found): BookMeta {
+        val id = hash(f.id.toByteArray())
+        val dir = File(root, id)
+        val old = runCatching { readMeta(dir) }.getOrNull()
+        val meta = BookMeta(id, old?.title ?: f.name, 0, f.items.size, old?.added ?: System.currentTimeMillis(), kind = Kind.AUDIO)
+        dir.mkdirs()
+        replaceFile(File(dir, "chapters.json"), JSONArray().also { a -> f.items.forEach { a.put(JSONArray().put(it.name.substringBeforeLast('.').trim()).put(0).put(0).put(0)) } }.toString())
+        replaceFile(File(dir, "audio.json"), JSONArray(f.items.map { it.uri.toString() }).toString())
+        if (!cover(id).exists()) AudioFolder.cover(context, f.items[0].uri)?.takeIf { it.size < MAX_COVER }?.let { b -> runCatching { cover(id).writeBytes(b) } }
+        writeMeta(dir, meta)
+        return meta
     }
 
     private fun save(id: String, name: String, author: String, from: String, raw: String, size: Long): BookMeta {

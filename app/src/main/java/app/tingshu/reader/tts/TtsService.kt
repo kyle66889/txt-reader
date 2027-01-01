@@ -1,46 +1,33 @@
 package app.tingshu.reader.tts
 
-import android.app.*
-import android.content.*
-import android.content.pm.ServiceInfo
-import android.media.*
-import android.media.session.MediaSession
-import android.media.session.PlaybackState
+import android.content.Intent
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.os.*
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.widget.Toast
-import app.tingshu.reader.R
 import app.tingshu.reader.core.ChapterText
 import app.tingshu.reader.core.SentenceSplitter
 import app.tingshu.reader.data.*
-import app.tingshu.reader.ui.ReaderActivity
 import app.tingshu.reader.voice.VoiceService
 import java.util.Locale
-import java.util.concurrent.Executors
 
 /** 用 Android 系统 TTS 逐句朗读的前台服务，锁屏和切到后台时继续读。 */
-class TtsService : Service() {
-    private val main = Handler(Looper.getMainLooper())
-    private val io = Executors.newSingleThreadExecutor()
+class TtsService : ListenService("句") {
     private val prefs by lazy { Prefs.get(this) }
-    private val store by lazy { BookStore.get(this) }
-    private val audio by lazy { getSystemService(AudioManager::class.java) }
-    private lateinit var session: MediaSession
-    private lateinit var wake: PowerManager.WakeLock
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var ttsEngine = ""
     private var ttsToken = 0
 
-    private var book: Book? = null
+    override var book: Book? = null
     private var text: ChapterText? = null
-    private var chapter = 0
+    override var chapter = 0
     private var sentence = 0
     private var queued = 0
-    private var wantPlay = false
     /** 每次重新开始朗读都加一，用来丢弃旧队列迟到的回调 */
     private var gen = 0
     @Volatile private var loadGen = 0
@@ -50,97 +37,14 @@ class TtsService : Service() {
     /** 用户选的声音坏了，暂时顶替的引擎 */
     private var spare: String? = null
     @Volatile private var lastEvent = 0L
-    /** 让给电话等声音而暂停的，不是用户按的暂停，之后要自己接着读 */
-    private var yielded = false
-    private var calm = 0
-    private var waitUntil = 0L
-    @Volatile private var closed = false
-
-    private val focus by lazy {
-        // 通知声、弹窗声来时也会要求让出声音，这些一律不停。只有电话、闹钟、录音这些才暂停
-        AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setAudioAttributes(ATTRS)
-            .setOnAudioFocusChangeListener({ change ->
-                main.removeCallbacks(listenAround)
-                when (change) {
-                    AudioManager.AUDIOFOCUS_GAIN -> if (yielded) play()
-                    // 别的应用开始放歌、放视频。如果只是响一下，停了就接着读
-                    AudioManager.AUDIOFOCUS_LOSS -> if (wantPlay) { yielded(SHORT_SOUND); main.postDelayed(listenAround, 1_000) }
-                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> if (wantPlay) listenAround.run()
-                }
-            }, main).build()
-    }
-
-    private fun yielded(wait: Long) { pause(); yielded = true; calm = 0; waitUntil = SystemClock.elapsedRealtime() + wait; wake.acquire(minOf(wait, 10 * 60_000L)) }
-
-    /**
-     * 别的应用要了声音之后，隔一会儿看一次：铃声可能晚一点才响，所以不能只看一次；
-     * 有的应用用完不归还，所以也不能只等系统通知。
-     */
-    private val listenAround = object : Runnable {
-        override fun run() {
-            if (closed || !wantPlay && !yielded) return
-            val busy = important()
-            when {
-                wantPlay -> if (busy) yielded(CALL)
-                busy || audio.isMusicActive -> calm = 0
-                ++calm >= 2 -> { play(); return }
-            }
-            if (yielded && SystemClock.elapsedRealtime() > waitUntil) { yielded = false; if (wake.isHeld) wake.release(); return }
-            main.postDelayed(this, if (wantPlay) 400 else 800)
-        }
-    }
-
-    /** 来电、语音通话、闹钟、录音 */
-    private fun important(): Boolean =
-        audio.mode in intArrayOf(AudioManager.MODE_RINGTONE, AudioManager.MODE_IN_CALL, AudioManager.MODE_IN_COMMUNICATION) ||
-            runCatching { audio.activePlaybackConfigurations.any { it.audioAttributes.usage in YIELD } || audio.activeRecordingConfigurations.any { it.clientAudioSource in 0..7 } }.getOrDefault(false)
-
-    /** 拔掉耳机时暂停，避免突然外放 */
-    private val noisy = object : BroadcastReceiver() {
-        override fun onReceive(c: Context, i: Intent) { if (wantPlay || yielded) pause() }
-    }
-
-    override fun onBind(intent: Intent?): IBinder? = null
-
-    override fun onCreate() {
-        super.onCreate()
-        instance = this
-        getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(CHANNEL, "听书", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) }
-        )
-        wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "tingshu:tts").apply { setReferenceCounted(false) }
-        session = MediaSession(this, "tingshu").apply {
-            setCallback(object : MediaSession.Callback() {
-                override fun onPlay() = play()
-                override fun onPause() = pause()
-                override fun onStop() = shutdown()
-                override fun onCustomAction(action: String, extras: Bundle?) { if (action == STOP) shutdown() }
-                override fun onSkipToNext() = skip(1)
-                override fun onSkipToPrevious() = skip(-1)
-            }, main)
-            isActive = true
-        }
-        val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(noisy, filter, RECEIVER_NOT_EXPORTED) else registerReceiver(noisy, filter)
-    }
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // startForegroundService 之后必须立刻进入前台，否则系统会杀掉应用
-        foreground()
-        when (intent?.action) {
-            PLAY -> open(intent.getStringExtra("book")!!, intent.getIntExtra("chapter", 0), intent.getIntExtra("offset", 0), intent.getIntExtra("limit", Int.MAX_VALUE))
-            TOGGLE -> toggle()
-            NEXT -> skip(1)
-            PREV -> skip(-1)
-            else -> shutdown()
-        }
-        if (book == null && intent?.action != PLAY) shutdown()
-        return START_NOT_STICKY
-    }
 
     // ---- 控制 ----
 
-    private fun open(id: String, ch: Int, offset: Int, limit: Int) {
+    override fun open(i: Intent) {
+        val id = i.getStringExtra("book")!!
+        val ch = i.getIntExtra("chapter", 0)
+        val offset = i.getIntExtra("offset", 0)
+        val limit = i.getIntExtra("limit", Int.MAX_VALUE)
         halt()
         wantPlay = true
         spare = null
@@ -163,30 +67,12 @@ class TtsService : Service() {
 
     fun forget() { halt(); loadGen++; book = null; text = null }
 
-    fun toggle() = if (wantPlay) pause() else play()
+    override val loaded get() = book != null && text != null
+    override fun play() { errors = 0; super.play() }
+    override fun begin() = startSpeaking()
+    override fun silence() = Silence.stop()
 
-    fun play() {
-        if (closed) return
-        wantPlay = true
-        yielded = false
-        main.removeCallbacks(listenAround)
-        errors = 0
-        if (book == null || text == null) return
-        if (audio.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_FAILED) { pause(); return } // 正在通话
-        publish() // 引擎可能还在启动，先让界面显示为播放中
-        startSpeaking()
-    }
-
-    fun pause() {
-        wantPlay = false
-        yielded = false
-        halt()
-        Silence.stop()
-        if (wake.isHeld) wake.release()
-        publish()
-    }
-
-    fun skip(delta: Int) {
+    override fun skip(delta: Int) {
         val t = text ?: return
         when (val target = sentence + delta) {
             in t.sentences.indices -> { sentence = target; restart() }
@@ -197,26 +83,6 @@ class TtsService : Service() {
     fun reload() { spare = null; errors = 0; if (wantPlay && text != null) startSpeaking() }
 
     private fun restart() { publish(); if (wantPlay) startSpeaking() }
-
-    fun shutdown() {
-        if (closed) return
-        closed = true
-        wantPlay = false
-        halt()
-        Listening.setTimerState(0)
-        Listening.update(null, false)
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
-    }
-
-    /** minutes > 0 定时；0 取消 */
-    fun setTimer(minutes: Int) {
-        main.removeCallbacks(timer)
-        if (minutes > 0) main.postDelayed(timer, minutes * 60_000L)
-        Listening.setTimerState(minutes)
-    }
-
-    private val timer = Runnable { shutdown() }
 
     // ---- 朗读 ----
 
@@ -275,10 +141,7 @@ class TtsService : Service() {
 
     private fun dropTts() { ttsToken++; tts?.shutdown(); tts = null; ttsReady = false }
 
-    /** 熄屏后保持 CPU 运行；每句续期，万一服务异常也会自动释放 */
-    private fun keepAwake() = wake.acquire(10 * 60_000L)
-
-    private fun halt() {
+    override fun halt() {
         gen++
         tts?.stop()
     }
@@ -428,7 +291,7 @@ class TtsService : Service() {
 
     // ---- 状态、通知 ----
 
-    private fun publish() {
+    override fun publish() {
         val b = book
         val t = text
         if (b != null && t != null) {
@@ -441,71 +304,10 @@ class TtsService : Service() {
         notifyState()
     }
 
-    private var shown = ""
-
-    private fun notifyState() {
-        val key = "${book?.meta?.id}/$chapter/$wantPlay"
-        if (key == shown || closed) return // 每句都刷新通知会被系统限流
-        shown = key
-        session.setMetadata(
-            MediaMetadata.Builder()
-                .putString(MediaMetadata.METADATA_KEY_TITLE, book?.chapters?.getOrNull(chapter)?.title ?: "听书")
-                .putString(MediaMetadata.METADATA_KEY_ARTIST, book?.meta?.title ?: "").build()
-        )
-        session.setPlaybackState(
-            PlaybackState.Builder()
-                .setActions(
-                    PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or
-                        PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_STOP
-                )
-                // Android 13 起，播放卡片只显示这里声明的按钮，不再看通知里的 action
-                .addCustomAction(STOP, "退出听书", R.drawable.ic_close)
-                .setState(if (wantPlay) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED, PlaybackState.PLAYBACK_POSITION_UNKNOWN, 1f).build()
-        )
-        foreground()
-    }
-
-    private fun foreground() {
-        val n = notification()
-        if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIFICATION, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
-        else startForeground(NOTIFICATION, n)
-    }
-
-    private fun notification(): Notification {
-        fun action(icon: Int, title: String, act: String) = Notification.Action.Builder(
-            android.graphics.drawable.Icon.createWithResource(this, icon), title,
-            PendingIntent.getForegroundService(this, act.hashCode(), Intent(this, TtsService::class.java).setAction(act), PendingIntent.FLAG_IMMUTABLE)
-        ).build()
-        val b = Notification.Builder(this, CHANNEL)
-            .setSmallIcon(R.drawable.ic_headphones)
-            .setContentTitle(book?.chapters?.getOrNull(chapter)?.title ?: "正在准备朗读…")
-            .setContentText(book?.meta?.title ?: "")
-            .setOngoing(true).setVisibility(Notification.VISIBILITY_PUBLIC)
-            .addAction(action(R.drawable.ic_prev, "上一句", PREV))
-            .addAction(if (wantPlay) action(R.drawable.ic_pause, "暂停", TOGGLE) else action(R.drawable.ic_play, "继续", TOGGLE))
-            .addAction(action(R.drawable.ic_next, "下一句", NEXT))
-            .addAction(action(R.drawable.ic_close, "退出", STOP))
-            .setStyle(Notification.MediaStyle().setMediaSession(session.sessionToken).setShowActionsInCompactView(1, 2, 3))
-        (book?.meta?.id ?: Listening.bookId)?.let {
-            b.setContentIntent(PendingIntent.getActivity(this, 0, ReaderActivity.intent(this, it).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
-        }
-        if (Build.VERSION.SDK_INT >= 31) b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
-        return b.build()
-    }
-
     override fun onDestroy() {
-        closed = true
-        instance = null
-        main.removeCallbacksAndMessages(null)
-        if (Listening.active) Listening.update(null, false)
+        super.onDestroy()
         tts?.shutdown()
         Silence.stop()
-        audio.abandonAudioFocusRequest(focus)
-        unregisterReceiver(noisy)
-        session.release()
-        if (wake.isHeld) wake.release()
-        io.shutdown()
-        super.onDestroy()
     }
 
     /**
@@ -532,21 +334,7 @@ class TtsService : Service() {
 
     companion object {
         fun locales(english: Boolean): List<Locale> = if (english) listOf(Locale.US, Locale.UK, Locale.ENGLISH) else listOf(Locale.SIMPLIFIED_CHINESE, Locale.CHINESE)
-        const val PLAY = "play"
-        const val TOGGLE = "toggle"
-        const val NEXT = "next"
-        const val PREV = "prev"
-        const val STOP = "stop"
-        private const val CHANNEL = "tts"
-        private const val NOTIFICATION = 1
-        /** 别的应用的声音在这么久以内停下，就接着读 */
-        private const val SHORT_SOUND = 30_000L
-        private const val CALL = 3 * 3600_000L
-        private val YIELD = intArrayOf(AudioAttributes.USAGE_ALARM, AudioAttributes.USAGE_NOTIFICATION_RINGTONE, AudioAttributes.USAGE_VOICE_COMMUNICATION, AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING)
         private const val STUCK_MS = 40_000L
         private const val WATCH_MS = 3_000L
-        private val ATTRS: AudioAttributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
-        var instance: TtsService? = null
-            private set
     }
 }

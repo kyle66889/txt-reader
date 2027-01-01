@@ -75,7 +75,7 @@ class SearchActivity : Activity() {
             setTextColor(if (isSelected) android.graphics.Color.WHITE else getColor(R.color.ink)); setBackgroundResource(if (isSelected) R.drawable.btn_primary else R.drawable.btn_secondary)
         } }
         findViewById<View>(R.id.library).visibility = if (kind == Kind.NOVEL) View.VISIBLE else View.GONE
-        findViewById<EditText>(R.id.query).hint = if (kind == Kind.NOVEL) "书名或作者" else "漫画名"
+        findViewById<EditText>(R.id.query).hint = when (kind) { Kind.NOVEL -> "书名或作者"; Kind.COMIC -> "漫画名"; Kind.AUDIO -> "有声书名或主播" }
     }
 
     /** 换了类型：搜过的词接着在新类型里搜 */
@@ -90,7 +90,7 @@ class SearchActivity : Activity() {
 
     private fun idle() {
         val n = SourceStore.get(this).searchable(kind).size
-        status(if (n == 0) "还没有${if (kind == Kind.NOVEL) "" else kind.label}书源，先点“管理书源”导入" else "可用书源 $n 个")
+        status(if (n == 0) "还没有${if (kind == Kind.NOVEL) "" else kind.label + "的"}书源，先点“管理书源”导入" else "可用书源 $n 个")
     }
 
     private fun search() {
@@ -201,9 +201,9 @@ class SearchActivity : Activity() {
         text(R.id.latest, h.all.firstOrNull { it.latest.isNotEmpty() }?.let { "最新：${it.latest}" }.orEmpty())
         text(R.id.intro, h.all.maxByOrNull { it.intro.length }?.intro.orEmpty())
         head.findViewById<TextView>(R.id.intro).movementMethod = android.text.method.ScrollingMovementMethod()
-        text(R.id.pick, if (h.all.size > 1) "从哪个书源看（${h.all.size} 个）" else "")
+        text(R.id.pick, if (h.all.size > 1) "从哪个书源${kind.verb}（${h.all.size} 个）" else "")
         val b = AlertDialog.Builder(this).setNegativeButton("取消", null)
-        if (h.all.size == 1) b.setView(head).setPositiveButton("加入书架，开始看") { _, _ -> open(h.first, h) }
+        if (h.all.size == 1) b.setView(head).setPositiveButton("加入书架，开始${kind.verb}") { _, _ -> open(h.first, h) }
         else b.setCustomTitle(head).setItems(h.all.map { it.source.name + if (it.latest.isNotEmpty()) "\n${it.latest}" else "" }.toTypedArray()) { _, i -> open(h.all[i], h) }
         b.show()
     }
@@ -224,7 +224,7 @@ class SearchActivity : Activity() {
             main.post {
                 if (isDestroyed || !busy.isShowing) { got.getOrNull()?.let { store.delete(it.id) }; return@post } // 已取消
                 busy.dismiss()
-                got.onSuccess { toast("已加入书架，共 ${it.chapters} ${if (it.kind == Kind.COMIC) "话" else "章"}"); startActivity(bookIntent(this, it.id, it.kind)) }
+                got.onSuccess { toast("已加入书架，共 ${it.chapters} ${it.kind.unit}"); startActivity(if (it.kind == Kind.AUDIO) AudioActivity.intent(this, it.id, true) else bookIntent(this, it.id, it.kind)) }
                     .onFailure { e -> sourceFailed(e, r.source, "没有打开", "可以换一个书源试试。") }
             }
         }

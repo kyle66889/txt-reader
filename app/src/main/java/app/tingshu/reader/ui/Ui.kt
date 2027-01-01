@@ -1,6 +1,7 @@
 package app.tingshu.reader.ui
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Color
@@ -12,6 +13,10 @@ import android.os.Build
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.view.Gravity
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.NumberPicker
 import android.widget.Toast
 
 class Bars(val top: Int, val bottom: Int, val side: Int)
@@ -45,7 +50,11 @@ fun Activity.setDarkBars(dark: Boolean) {
 }
 
 /** 按类型用不同的界面打开 */
-fun bookIntent(c: android.content.Context, id: String, kind: app.tingshu.reader.web.Kind): Intent = if (kind == app.tingshu.reader.web.Kind.COMIC) ComicActivity.intent(c, id) else ReaderActivity.intent(c, id)
+fun bookIntent(c: android.content.Context, id: String, kind: app.tingshu.reader.web.Kind): Intent = when (kind) {
+    app.tingshu.reader.web.Kind.COMIC -> ComicActivity.intent(c, id)
+    app.tingshu.reader.web.Kind.AUDIO -> AudioActivity.intent(c, id)
+    else -> ReaderActivity.intent(c, id)
+}
 
 fun Activity.toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
 
@@ -64,3 +73,11 @@ fun pill(fill: Int, stroke: Int, radius: Float, ripple: Int): RippleDrawable {
 
 fun withAlpha(c: Int, a: Int) = (c and 0xFFFFFF) or (a shl 24)
 val transparent get() = ColorDrawable(Color.TRANSPARENT)
+
+/** 自定义定时：几分钟后停 */
+fun Activity.pickMinutes(set: (Int) -> Unit) {
+    val pick = NumberPicker(this).apply { minValue = 1; maxValue = 300; value = 45; wrapSelectorWheel = false }
+    AlertDialog.Builder(this).setTitle("多少分钟后停止").setView(FrameLayout(this).apply {
+        addView(pick, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+    }).setNegativeButton("取消", null).setPositiveButton("确定") { _, _ -> pick.clearFocus(); set(pick.value) }.show()
+}

@@ -2,9 +2,11 @@ package app.tingshu.reader.web
 
 import app.tingshu.reader.core.Chapter
 import app.tingshu.reader.core.ChapterText
+import app.tingshu.reader.data.AudioBook
 import app.tingshu.reader.data.Book
 import app.tingshu.reader.data.BookMeta
 import app.tingshu.reader.data.BookStore
+import app.tingshu.reader.data.Track
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -17,7 +19,7 @@ import java.util.concurrent.Executors
  * 书源里的书。目录存在本地，正文读到哪里下载到哪里并缓存，看过的章节断网也能读。
  * 书源在加入时存了一份在书里，以后删掉书源不影响这本书。
  */
-class WebBook(meta: BookMeta, chapters: List<Chapter>, private val dir: File, private val cache: File) : Book(meta, chapters, null) {
+class WebBook(meta: BookMeta, chapters: List<Chapter>, private val dir: File, private val cache: File) : Book(meta, chapters, null), AudioBook {
     private val web = JSONObject(File(dir, "web.json").readText())
     private val urls = web.getJSONArray("chapters")
     private val vars = web.getJSONObject("vars").let { o -> o.keys().asSequence().associateWith { o.getString(it) } }
@@ -95,6 +97,39 @@ class WebBook(meta: BookMeta, chapters: List<Chapter>, private val dir: File, pr
         }
     }
 
+    private fun sound(index: Int): Pair<File, File> = file(index).name.let { File(File(dir, "audio"), it) to File(cache, it) }
+
+    /** 有声书的一集：下载过就放本机的，没有就现取网址。网址常常很快失效，所以不存 */
+    override fun track(index: Int): Track {
+        val (kept, seen) = sound(index)
+        for (f in listOf(kept, seen)) if (f.length() > 0) return Track(android.net.Uri.fromFile(f))
+        val (url, headers) = client.stream(address(index))
+        return Track(android.net.Uri.parse(url), headers, true)
+    }
+
+    private fun address(index: Int): String {
+        val c = urls.getJSONArray(index)
+        return client.audio(info(index), vars, WebChapter(chapters[index].title, c.getString(0), c.optInt(1) == 1), url(index + 1))
+    }
+
+    /** 下载一集；[keep] 是用户要求缓存的，一直留着 */
+    fun download(index: Int, keep: Boolean, stop: () -> Boolean) {
+        val (kept, seen) = sound(index)
+        synchronized(locks.getOrPut(kept.path) { Any() }) {
+            if (kept.length() > 0 || !keep && seen.length() > 0) return
+            val to = if (keep) kept else seen
+            to.parentFile!!.mkdirs()
+            val t = File(to.path + ".new")
+            try {
+                if (keep && seen.length() > 0) seen.copyTo(t, true) else client.download(address(index), t) { stop() || !dir.exists() }
+                if (t.length() < 1024) throw RuleException("下载到的不是音频")
+                if (!t.renameTo(to)) throw IOException("手机存储空间不足")
+                if (keep) seen.delete()
+            } finally { t.delete() }
+        }
+        if (!dir.exists()) { dir.deleteRecursively(); cache.deleteRecursively() }
+    }
+
     private fun format(i: Int, raw: String): ChapterText {
         val title = chapters[i].title
         // 正文里常常又写了一遍章名
@@ -121,7 +156,7 @@ class WebBook(meta: BookMeta, chapters: List<Chapter>, private val dir: File, pr
     companion object {
         /** 朗读时提前缓存的章数，大约够听半小时以上 */
         private const val AHEAD = 5
-        /** 看过的漫画图片，总共留这么多，超过就先删最早的 */
+        /** 看过的漫画图片和提前下载的有声书，总共留这么多，超过就先删最早的 */
         private const val ROOM = 600L shl 20
         private fun caches(context: android.content.Context) = File(context.cacheDir, "comic")
         fun cache(context: android.content.Context, id: String) = File(caches(context), id)

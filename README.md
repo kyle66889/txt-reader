@@ -1,10 +1,10 @@
 # TXT Tingshu (TXT听书)
 
-A minimal Android reader for Chinese TXT novels, built around listening, with the phone's own text-to-speech engine or downloadable offline voices. It can also search the web with Legado-format book sources that you import yourself, for novels and comics. No account, no ads.
+A minimal Android reader for Chinese TXT novels, built around listening, with the phone's own text-to-speech engine or downloadable offline voices. It can also search the web with Legado-format book sources that you import yourself, for novels, comics and audiobooks. No account, no ads.
 
 ## Download
 
-**[Download the APK (v2.1)](https://github.com/kyle66889/txt-reader/raw/main/apk/txt-tingshu-2.1.apk)**
+**[Download the APK (v2.2)](https://github.com/kyle66889/txt-reader/raw/main/apk/txt-tingshu-2.2.apk)**
 
 Requires Android 8.0 or later. Installing over an older version keeps your books and progress. The first time you install it, Android asks you to allow your browser or file manager to install unknown apps.
 
@@ -21,7 +21,8 @@ Requires Android 8.0 or later. Installing over an older version keeps your books
 - **English books**: English and Chinese books each have their own engine and voice, and an English book only offers voices that can read English.
 - **Online search**: import book sources in the Legado 3.0 JSON format, search them all at once, and add a result to the shelf. The same book from several sources is shown as one card with title, author, latest chapter and summary. Books whose title and author don't match your search are tucked away at the end. Sources that answer quickly are searched first, and you can stop a search at any time and keep what it found. Chapters are downloaded as you read or listen and stay on the phone, and the next 5 are fetched ahead while listening. You can also download the next 100 before going to bed.
 - **Comics**: import Legado comic sources, tap **漫画** when searching, and read. Scroll up and down through chapters without a break, or turn pages left to right or right to left. Pinch or double-tap to zoom, use the volume keys to move, dim the screen further than the system allows, and jump by chapter or page. Long strips are decoded in pieces, so they don't fill the memory. Your place is kept to the exact spot in a picture, and you can download the next 20 chapters for offline reading.
-- **Two shelves**: novels (**小说**) and comics (**漫画**) each have their own shelf and search, with cover pictures where the source has them. A card at the top takes you back to the last one you read.
+- **Audiobooks**: play a folder of audio files on the phone (MP3, M4A/M4B, AAC, OGG, Opus, FLAC, WAV and more), or import Legado audio sources and search for audiobooks online. Each folder becomes one book, sorted so that episode 2 comes before episode 10; the files stay where they are and are never copied or deleted. Playback continues with the screen off, with the same sleep timer, media card, headset controls and call handling as reading aloud. Speed from 0.75 to 3 times, skip back 15 or forward 30 seconds, and your place is kept to the second. If the connection drops, the app fetches a fresh address and carries on from the same spot. The next episode is downloaded ahead, and you can download the next 20 for offline listening.
+- **Three shelves**: novels (**小说**), comics (**漫画**) and audiobooks (**有声书**) each have their own shelf and search, with cover pictures where the source has them. A card at the top takes you back to the last one you opened.
 - **Switch source**: while reading a web book, tap **换源** in the top bar to move it to another source. The app checks that your current chapter loads there first, then keeps your place, and carries on reading aloud if it was. If the new source fails, nothing changes. Sources found earlier are remembered with the book, so you can switch back and forth without searching again.
 - **Book source manager**: duplicates are skipped on import. One tap checks every source, lists the ones that are unreachable or too slow and selects them, and you confirm before anything is deleted. If nothing can be reached, the app assumes the phone is offline and marks nothing.
 - **Sleep timer**: 15, 30, 60 or 90 minutes, or a custom time. It works with the screen off.
@@ -43,6 +44,8 @@ To search online, tap the magnifier on the shelf, then **管理书源** (Manage 
 
 Comics work the same way: import comic sources under **管理书源**, then choose **漫画** above the search results. If you imported a source collection before version 2.1, import it again, because earlier versions skipped the comic sources in it. In a comic, tap the middle of the screen for the menu.
 
+For audiobooks on the phone, open the **有声书** shelf, tap **+** and choose the folder. If a folder only contains subfolders, each subfolder becomes a book, unless they are just numbered parts such as CD1 and CD2. Choose the same folder again to pick up new files. Android does not let you choose the **Download** folder itself, so put the audio in a folder inside it. For online audiobooks, import audio sources, then choose **有声书** above the search results. Versions before 2.2 skipped audio sources, so import your collection again.
+
 Some websites want you to log in or pass a human check. When a search finds such sources, tap the line above the results to open the website in the app. Log in to your own account or finish the check yourself, then tap **完成** (Done). Some sources bring their own login or settings form instead. Tap **登录/设置** next to the source in the manager (filter by **可以登录** to list them all), or the current source in the switch-source window. You can also long-press a source in the manager, or use **打开原网站** (Open website) in the switch-source window.
 
 If there is no sound with the system engine, or Chinese is not read, search for "Text-to-speech" in the system settings, choose an engine and install its Chinese voice data. A downloaded voice is more reliable overnight than an online one.
@@ -55,7 +58,7 @@ If the phone stops reading in the background, set the app's battery usage to **U
 
 Supported: default (JSOUP), CSS, XPath, JSONPath and regex rules, JavaScript rules, `@put`/`@get`, `##` replacement, GET and POST searches, GBK sites, multi-page chapter lists and chapters, pages that need a browser (`webView`, `webJs`, `sourceRegex`), AES/DES/3DES, digest and HMAC functions, login and settings forms (`loginUi`, `loginUrl`, `loginCheckJs`), and a fixed list of harmless Java classes for `JavaImporter`.
 
-Not supported: typed captchas that appear in the middle of a search rather than in the login form, RSA functions, single sources over 500,000 characters, and audio sources. The app does not get around logins, human checks or paid chapters. Source scripts run in a sandbox with no access to files or other Java classes, and with a time limit.
+Not supported: typed captchas that appear in the middle of a search rather than in the login form, RSA functions, single sources over 500,000 characters, and downloading audio that is streamed in segments (M3U8), which can still be played online. The app does not get around logins, human checks or paid chapters. Source scripts run in a sandbox with no access to files or other Java classes, and with a time limit.
 
 ## Build
 
@@ -77,7 +80,7 @@ To sign releases with your own key, create `keystore.properties` in the project 
 |---|---|
 | `core/` | Encoding detection, chapter splitting, paragraph formatting, sentence splitting (no Android dependency) |
 | `data/` | Bookshelf storage, reading progress, settings |
-| `tts/` | Foreground read-aloud service and its state |
+| `tts/` | Foreground services for reading aloud and for audiobooks, and their shared state |
 | `voice/` | Offline voices: download and install, and a standard Android TTS engine built on sherpa-onnx |
 | `library/` | Project Gutenberg catalog search and download |
 | `web/` | Book sources: rule engine, script sandbox, source storage and checking, web books |
@@ -85,7 +88,7 @@ To sign releases with your own key, create `keystore.properties` in the project 
 
 ## Privacy
 
-The app uses the internet to download an offline voice when you ask it to, to download a Project Gutenberg book from gutenberg.org when you add one, and to contact the websites of the book sources you imported when you search, check sources, or read and listen to web books. Those websites see your search words and IP address. Many of them use unencrypted HTTP. If you log in to a website inside the app, its cookies are kept on the phone. Only the source you opened the website for can use them, and other imported sources cannot. Scripts in that source can read them, so log in only for sources you trust. What you type into a source's login form is handed to that source's script, which was written by whoever made the source. Use a password you don't use anywhere else. The form's contents are encrypted with a key held by the Android Keystore, other sources cannot read them, and they are erased when you delete the source or import different rules for it. Login data is left out of Android's backup. To log out everywhere, long-press a source in the manager and choose **退出所有网站的登录**. Books and reading progress stay on the phone, apart from Android's own backup if you have it turned on.
+The app uses the internet to download an offline voice when you ask it to, to download a Project Gutenberg book from gutenberg.org when you add one, and to contact the websites of the book sources you imported when you search, check sources, or read, view and listen to web books, comics and audiobooks. Those websites see your search words and IP address. Many of them use unencrypted HTTP. If you log in to a website inside the app, its cookies are kept on the phone. Only the source you opened the website for can use them, and other imported sources cannot. Scripts in that source can read them, so log in only for sources you trust. What you type into a source's login form is handed to that source's script, which was written by whoever made the source. Use a password you don't use anywhere else. The form's contents are encrypted with a key held by the Android Keystore, other sources cannot read them, and they are erased when you delete the source or import different rules for it. Login data is left out of Android's backup. To log out everywhere, long-press a source in the manager and choose **退出所有网站的登录**. Books and reading progress stay on the phone, apart from Android's own backup if you have it turned on.
 
 Scanning the **Download** folder needs Android's "All files access" permission, because Android 11 and later do not let you pick that folder in the system folder picker. The app asks only when you choose to scan Download. It uses the permission to find TXT files there, and to delete an original file when you ask it to. You can turn the permission off again afterwards, or pick files one by one without it.
 
@@ -109,6 +112,7 @@ Web pages are parsed with [jsoup](https://jsoup.org) (MIT). Source scripts run o
 
 ## Changelog
 
+- **2.2**: Adds audiobooks, on a shelf of their own: folders of audio files on the phone, and imported Legado audio sources. They play in the background with the sleep timer, speed control and offline downloads.
 - **2.1**: Adds comics from imported Legado comic sources, with a reader for long strips and single pages. Novels and comics have separate shelves and searches. Real cover pictures, a card to continue the last book, a details window before adding a search result, and a cleaner look.
 - **2.0**: Adds free classics from Project Gutenberg, with built-in search for Chinese and English books. Books in traditional Chinese can be shown and read in simplified Chinese. English books get their own voice setting, limited to voices that can read English, and Kokoro gains three English voices. English sentences no longer break after "Mr." or in the middle of a word. Notification sounds no longer interrupt listening; only calls, alarms and voice recording pause it, and it resumes by itself. Fixes offline voices going silent after a while: long sentences made memory use grow to 2 GB, and the system then killed the voice engine. If a voice stops responding, the app reconnects it, skips a sentence that keeps breaking it, and as a last resort continues with another voice on the phone.
 - **1.9.1**: Fixes a crash with the ZipVoice voices when the speed is above normal. All offline voices are clearer when sped up: they no longer swallow words, and the speed now matches the setting. Lines a voice cannot read, such as rows of symbols, are treated as a pause; several in a row used to stop listening.

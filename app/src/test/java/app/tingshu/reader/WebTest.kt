@@ -265,8 +265,8 @@ class WebTest {
     @Test fun importsWithoutDuplicates() {
         val a = site.source("甲"); val b = site.source("乙", id = "/b")
         val first = sources.import(parse(a, b, JSONObject(a.toString()).put("bookSourceUrl", site.base + "/"), JSONObject(a.toString()).put("bookSourceUrl", site.base + "#别人改过名").put("bookSourceName", "x"),
-            site.source("听书", id = "/m").put("bookSourceType", 1), site.source("没有搜索", id = "/n").put("searchUrl", "")))
-        assertEquals(2, first.added); assertEquals(0, first.updated); assertEquals(2, first.duplicates); assertEquals(mapOf("不是小说或漫画" to 1, "不支持搜索" to 1), first.skipped)
+            site.source("文件", id = "/m").put("bookSourceType", 3), site.source("没有搜索", id = "/n").put("searchUrl", "")))
+        assertEquals(2, first.added); assertEquals(0, first.updated); assertEquals(2, first.duplicates); assertEquals(mapOf("不是小说、漫画或有声书" to 1, "不支持搜索" to 1), first.skipped)
         sources.import(parse(a, b)).let { assertEquals(0, it.added); assertEquals(2, it.duplicates) }
         // 更新时间更晚的换成新规则，数量不变；更早的不理会
         sources.import(parse(site.source("甲新", "/post").put("lastUpdateTime", 200L), site.source("乙旧", id = "/b").put("lastUpdateTime", 1L))).let { assertEquals(1, it.updated); assertEquals(1, it.duplicates); assertEquals(0, it.added) }
@@ -788,7 +788,7 @@ class WebListenTest {
         sources.import(parse(site.source("新书源", id = "/new")))
         Listening.play(app, id, 2, 0)
         service = Robolectric.buildService(TtsService::class.java, shadowOf(app).nextStartedService).create()
-        service!!.withIntent(Intent(app, TtsService::class.java).setAction(TtsService.PLAY).putExtra("book", id).putExtra("chapter", 2).putExtra("offset", 0).putExtra("limit", Int.MAX_VALUE)).startCommand(0, 1)
+        service!!.withIntent(Intent(app, TtsService::class.java).setAction(ListenService.PLAY).putExtra("book", id).putExtra("chapter", 2).putExtra("offset", 0).putExtra("limit", Int.MAX_VALUE)).startCommand(0, 1)
         settle { ShadowTextToSpeech.getLastTextToSpeechInstance() != null && Listening.active }
         shadowOf(ShadowTextToSpeech.getLastTextToSpeechInstance()).onInitListener.onInit(TextToSpeech.SUCCESS)
         settle { Listening.playing && Listening.end > 0 }
@@ -815,7 +815,7 @@ class WebListenTest {
         val (_, id) = openBook()
         Listening.play(app, id, 0, 0)
         service = Robolectric.buildService(TtsService::class.java, shadowOf(app).nextStartedService).create()
-        service!!.withIntent(Intent(app, TtsService::class.java).setAction(TtsService.PLAY).putExtra("book", id).putExtra("chapter", 0).putExtra("offset", 0).putExtra("limit", Int.MAX_VALUE)).startCommand(0, 1)
+        service!!.withIntent(Intent(app, TtsService::class.java).setAction(ListenService.PLAY).putExtra("book", id).putExtra("chapter", 0).putExtra("offset", 0).putExtra("limit", Int.MAX_VALUE)).startCommand(0, 1)
         settle { ShadowTextToSpeech.getLastTextToSpeechInstance() != null && Listening.active }
         val tts = ShadowTextToSpeech.getLastTextToSpeechInstance()
         shadowOf(tts).onInitListener.onInit(TextToSpeech.SUCCESS)

@@ -24,6 +24,7 @@
         </activity>
         <activity android:name=".ui.ReaderActivity" android:exported="false" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation" />
         <activity android:name=".ui.ComicActivity" android:exported="false" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation" />
+        <activity android:name=".ui.AudioActivity" android:exported="false" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation" />
         <activity android:name=".ui.SearchActivity" android:exported="false" android:windowSoftInputMode="stateHidden|adjustResize" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation" />
         <activity android:name=".ui.LibraryActivity" android:exported="false" android:windowSoftInputMode="stateHidden|adjustResize" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation" />
         <activity android:name=".ui.SourcesActivity" android:exported="false" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation" />
@@ -35,6 +36,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </service>
+        <service android:name=".tts.AudioService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
         <service android:name=".tts.TtsService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
     </application>
 </manifest>

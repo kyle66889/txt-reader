@@ -414,15 +414,8 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
         choices(R.id.timers, buildList {
             add(Choice("不限", off) { set(0) })
             for (m in PRESETS) add(Choice("${m}分钟", minutes == m) { set(m) })
-            add(Choice(if (minutes > 0 && minutes !in PRESETS) "自定义 ${minutes}分" else "自定义", minutes > 0 && minutes !in PRESETS) { customTimer { set(it) } })
+            add(Choice(if (minutes > 0 && minutes !in PRESETS) "自定义 ${minutes}分" else "自定义", minutes > 0 && minutes !in PRESETS) { pickMinutes { set(it) } })
         })
-    }
-
-    private fun customTimer(set: (Int) -> Unit) {
-        val pick = NumberPicker(this).apply { minValue = 1; maxValue = 300; value = 45; wrapSelectorWheel = false }
-        AlertDialog.Builder(this).setTitle("多少分钟后停止朗读").setView(FrameLayout(this).apply {
-            addView(pick, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
-        }).setNegativeButton("取消", null).setPositiveButton("确定") { _, _ -> pick.clearFocus(); set(pick.value) }.show()
     }
 
     /** 面板打开时每秒刷新倒计时 */

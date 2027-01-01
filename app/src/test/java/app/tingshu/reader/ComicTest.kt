@@ -236,6 +236,6 @@ class ComicTest {
         val j = source("加密") { getJSONObject("ruleContent").put("imageDecode", "var b = result; for (var i = 0; i < b.length; i++) b[i] = b[i] ^ 0; b") }
         val c = SourceClient(parse(j)[0]); val u = c.pictures(emptyMap(), emptyMap(), WebChapter("一", "$base/c/1", false), null)
         assertEquals(4, u.size); assertEquals(800 to 1100, Pictures.size(c.picture(u[1])))
-        assertEquals("漫画书源缺规则的不能导入", "不支持搜索", parse(source("坏") { remove("searchUrl") })[0].unsupported); assertEquals("不是小说或漫画", parse(source("别的") { put("bookSourceType", 3) })[0].unsupported)
+        assertEquals("漫画书源缺规则的不能导入", "不支持搜索", parse(source("坏") { remove("searchUrl") })[0].unsupported); assertEquals("不是小说、漫画或有声书", parse(source("别的") { put("bookSourceType", 3) })[0].unsupported)
     }
 }
