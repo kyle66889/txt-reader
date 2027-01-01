@@ -31,6 +31,19 @@ class KokoroTextTest {
         assertEquals(s, p.joinToString("")); assertEquals(2, p.size); assertTrue(p.all { it.length >= 12 } && p[0].endsWith("，"))
     }
 
+    /** 一段太长时合成库占的内存会涨到 2 GB，被系统结束后就没声音了 */
+    @Test fun nothingLongerThanTheMemoryAllows() {
+        val run = "他们沿着河边的小路一直走了很久很久谁也没有开口说话".repeat(12)
+        for (s in listOf(run + "。", "他说，" + run + "——再也没有回来……", "I walked along the river for a very long time and ".repeat(8), "12345678901234567890".repeat(9), "😀".repeat(90), "a".repeat(200), "，".repeat(100)))
+            for (least in listOf(24, KokoroText.MOST)) {
+                val p = KokoroText.pieces(s, least)
+                assertEquals(s, p.joinToString("")); assertTrue(p.all { it.isNotEmpty() && it.length <= KokoroText.MOST + 12 })
+                assertTrue("不能拆开一个字", p.none { it.last().isHighSurrogate() || it.first().isLowSurrogate() })
+            }
+        assertTrue("不拆开单词", KokoroText.pieces("I walked along the river for a very long time and ".repeat(4)).dropLast(1).all { it.endsWith(" ") })
+        assertEquals("短句不分", 1, KokoroText.pieces("他走了，再也没有回来，谁也不知道他去了哪里。", KokoroText.MOST).size)
+    }
+
     @Test fun missingLexiconStillReads() { assertEquals("他说 o k", KokoroText(File("/nope")).rewrite("他说OK").replace(Regex(" +"), " ").trim()) }
 
     @Test fun speakersAreDistinct() {

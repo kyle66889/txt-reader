@@ -301,6 +301,97 @@ class AppTest {
         assertEquals(12, store.progress(m.id)!!.chapter)
     }
 
+    /** 通知、弹窗的声音不能打断朗读；电话、闹钟、录音才暂停，完了自己接着读 */
+    @Test fun otherSoundsDoNotStopReading() {
+        val m = import()
+        val a = reader(m.id)
+        a.touch(0.9f); a.touch(0.5f); a.tap(R.id.btn_listen)
+        startService(); settle { Listening.end > 0 }
+        val s = service!!.get(); s.play()
+        val audio = app.getSystemService(android.media.AudioManager::class.java); val fake = shadowOf(audio)
+        val request = fake.lastAudioFocusRequest.audioFocusRequest
+        assertFalse(request.willPauseWhenDucked())
+        fun focus(change: Int) { fake.lastAudioFocusRequest.listener.onAudioFocusChange(change); main.idle() }
+        fun playing(vararg usage: Int) = fake.setActivePlaybackConfigurationsFor(usage.map { android.media.AudioAttributes.Builder().setUsage(it).build() })
+        fun wait(ms: Long) = main.idleFor(ms, TimeUnit.MILLISECONDS)
+        val notification = android.media.AudioAttributes.USAGE_NOTIFICATION; val media = android.media.AudioAttributes.USAGE_MEDIA
+        // 通知声，不管用哪种方式要声音，还不还，都不停
+        for (change in listOf(android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK, android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)) {
+            playing(media, notification); focus(change); assertTrue(Listening.playing)
+            playing(media); wait(6_000); assertTrue("$change", Listening.playing)
+            focus(android.media.AudioManager.AUDIOFOCUS_GAIN); assertTrue(Listening.playing)
+        }
+        // 来电：铃声晚一点才响也要停，挂断后自己接着读
+        focus(android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT); assertTrue(Listening.playing)
+        audio.mode = android.media.AudioManager.MODE_RINGTONE; wait(500); assertFalse(Listening.playing); assertTrue(Listening.active)
+        audio.mode = android.media.AudioManager.MODE_IN_CALL; wait(20 * 60_000); assertFalse(Listening.playing)
+        audio.mode = android.media.AudioManager.MODE_NORMAL; focus(android.media.AudioManager.AUDIOFOCUS_GAIN); assertTrue(Listening.playing)
+        // 网络电话、闹钟响完不归还声音，也能自己接着读
+        for (u in listOf(android.media.AudioAttributes.USAGE_ALARM, android.media.AudioAttributes.USAGE_VOICE_COMMUNICATION)) {
+            playing(u); focus(android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT); assertFalse(Listening.playing)
+            playing(); wait(3_000); assertTrue("$u", Listening.playing)
+        }
+        // 弹窗把声音整个拿走，只响一下的接着读；一直放的（音乐、视频）就不抢回来
+        fake.setIsMusicActive(true); focus(android.media.AudioManager.AUDIOFOCUS_LOSS); assertFalse(Listening.playing)
+        fake.setIsMusicActive(false); wait(4_000); assertTrue(Listening.playing)
+        fake.setIsMusicActive(true); focus(android.media.AudioManager.AUDIOFOCUS_LOSS); wait(40_000)
+        fake.setIsMusicActive(false); wait(60_000); assertFalse(Listening.playing)
+        // 用户自己按了暂停的，来电之后不能又读起来
+        s.play(); playing(android.media.AudioAttributes.USAGE_ALARM); focus(android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT); assertFalse(Listening.playing)
+        s.pause(); playing(); focus(android.media.AudioManager.AUDIOFOCUS_GAIN); wait(5_000); assertFalse(Listening.playing)
+        s.shutdown(); focus(android.media.AudioManager.AUDIOFOCUS_GAIN); assertFalse(Listening.active)
+    }
+
+    /** 一直不回应的引擎：[mute] 说哪些话没有回应 */
+    @org.robolectric.annotation.Implements(TextToSpeech::class) class MuteTts : ShadowTextToSpeech() {
+        private var engine = ""; private var dead = false
+        @org.robolectric.annotation.Implementation override fun __constructor__(c: android.content.Context?, l: TextToSpeech.OnInitListener?, e: String?, p: String?, f: Boolean) { engine = e.orEmpty(); made.add(this); super.__constructor__(c, l, e, p, f) }
+        @org.robolectric.annotation.Implementation override fun speak(s: CharSequence?, q: Int, b: android.os.Bundle?, id: String?): Int {
+            if (dead) return TextToSpeech.SUCCESS
+            if (mute(engine, s.toString())) { dead = true; asked.add(engine to s.toString()); return TextToSpeech.SUCCESS }
+            said.add(engine to s.toString()); return super.speak(s, q, b, id)
+        }
+        companion object { var mute: (String, String) -> Boolean = { _, _ -> false }; val made = ArrayList<MuteTts>(); val asked = ArrayList<Pair<String, String>>(); val said = ArrayList<Pair<String, String>>() }
+    }
+
+    private fun listenWith(voice: String, mute: (String, String) -> Boolean): BookMeta {
+        MuteTts.made.clear(); MuteTts.asked.clear(); MuteTts.said.clear(); MuteTts.mute = mute
+        val pm = shadowOf(app.packageManager)
+        for (e in listOf("voice.picked", "voice.spare")) {
+            val c = android.content.ComponentName(e, "$e.S"); pm.addServiceIfNotPresent(c)
+            pm.addIntentFilterForService(c, android.content.IntentFilter(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE))
+        }
+        Prefs.get(app).zh.engine = voice
+        val m = import(); val a = reader(m.id)
+        a.touch(0.9f); a.touch(0.5f); a.tap(R.id.btn_listen); startService()
+        settle { MuteTts.made.isNotEmpty() && Listening.end > 0 }
+        var ready = 0
+        for (i in 1..120) { while (ready < MuteTts.made.size) { MuteTts.made[ready++].onInitListener.onInit(TextToSpeech.SUCCESS); main.idle() }; main.idleFor(1, TimeUnit.SECONDS); Thread.sleep(3); if (!Listening.active) break }
+        return m
+    }
+
+    @Test @Config(shadows = [MuteTts::class]) fun sentenceThatBreaksTheEngineIsSkipped() {
+        var broken = ""
+        val m = listenWith("voice.picked") { _, s -> if (broken.isEmpty() && "第3章" in s) broken = s; s == broken }
+        assertEquals("只试两次", 2, MuteTts.asked.count { it.second == broken })
+        assertTrue(MuteTts.said.all { it.first == "voice.picked" })
+        val b = store.open(m.id)!!; val all = (1..12).flatMap { c -> b.load(c).let { t -> t.sentences.map { t.text.substring(it.start, it.end) } } }
+        val said = MuteTts.said.map { it.second }
+        assertFalse(Listening.active); assertTrue("只少这一句", (all - said.toSet()).toSet() == setOf(broken))
+    }
+
+    @Test @Config(shadows = [MuteTts::class]) fun brokenEngineIsReplacedForNow() {
+        listenWith("voice.picked") { e, _ -> e == "voice.picked" }
+        assertTrue(MuteTts.said.isNotEmpty()); assertTrue(MuteTts.said.all { it.first == "voice.spare" })
+        assertEquals("用户的选择不变", "voice.picked", Prefs.get(app).zh.engine)
+        assertTrue(org.robolectric.shadows.ShadowToast.getTextOfLatestToast().contains("另一个声音"))
+        assertFalse("一直读到全书结束", Listening.active)
+        service!!.destroy(); service = null
+        // 全都坏了才停下来，并且不退出，进度还在
+        val m = listenWith("voice.picked") { _, _ -> true }
+        assertFalse(Listening.playing); assertEquals(m.id, Listening.bookId)
+    }
+
     @Test fun pauseSkipAndSleepTimer() {
         val m = import()
         val a = reader(m.id)

@@ -7,8 +7,10 @@ import android.media.*
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.*
+import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.widget.Toast
 import app.tingshu.reader.R
 import app.tingshu.reader.core.ChapterText
 import app.tingshu.reader.core.SentenceSplitter
@@ -43,24 +45,59 @@ class TtsService : Service() {
     private var gen = 0
     @Volatile private var loadGen = 0
     private var errors = 0
-    private var lastEvent = 0L
-    private var resumeOnFocus = false
+    /** 上一次出错时读到哪一句；同一句再出错就跳过它 */
+    private var badAt = -1 to -1
+    /** 用户选的声音坏了，暂时顶替的引擎 */
+    private var spare: String? = null
+    @Volatile private var lastEvent = 0L
+    /** 让给电话等声音而暂停的，不是用户按的暂停，之后要自己接着读 */
+    private var yielded = false
+    private var calm = 0
+    private var waitUntil = 0L
     @Volatile private var closed = false
 
     private val focus by lazy {
-        AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setAudioAttributes(ATTRS).setWillPauseWhenDucked(true)
+        // 通知声、弹窗声来时也会要求让出声音，这些一律不停。只有电话、闹钟、录音这些才暂停
+        AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setAudioAttributes(ATTRS)
             .setOnAudioFocusChangeListener({ change ->
+                main.removeCallbacks(listenAround)
                 when (change) {
-                    AudioManager.AUDIOFOCUS_GAIN -> if (resumeOnFocus) { resumeOnFocus = false; play() }
-                    AudioManager.AUDIOFOCUS_LOSS -> { resumeOnFocus = false; if (wantPlay) pause() }
-                    else -> if (wantPlay) { pause(); resumeOnFocus = true } // 来电、导航播报
+                    AudioManager.AUDIOFOCUS_GAIN -> if (yielded) play()
+                    // 别的应用开始放歌、放视频。如果只是响一下，停了就接着读
+                    AudioManager.AUDIOFOCUS_LOSS -> if (wantPlay) { yielded(SHORT_SOUND); main.postDelayed(listenAround, 1_000) }
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> if (wantPlay) listenAround.run()
                 }
             }, main).build()
     }
 
+    private fun yielded(wait: Long) { pause(); yielded = true; calm = 0; waitUntil = SystemClock.elapsedRealtime() + wait; wake.acquire(minOf(wait, 10 * 60_000L)) }
+
+    /**
+     * 别的应用要了声音之后，隔一会儿看一次：铃声可能晚一点才响，所以不能只看一次；
+     * 有的应用用完不归还，所以也不能只等系统通知。
+     */
+    private val listenAround = object : Runnable {
+        override fun run() {
+            if (closed || !wantPlay && !yielded) return
+            val busy = important()
+            when {
+                wantPlay -> if (busy) yielded(CALL)
+                busy || audio.isMusicActive -> calm = 0
+                ++calm >= 2 -> { play(); return }
+            }
+            if (yielded && SystemClock.elapsedRealtime() > waitUntil) { yielded = false; if (wake.isHeld) wake.release(); return }
+            main.postDelayed(this, if (wantPlay) 400 else 800)
+        }
+    }
+
+    /** 来电、语音通话、闹钟、录音 */
+    private fun important(): Boolean =
+        audio.mode in intArrayOf(AudioManager.MODE_RINGTONE, AudioManager.MODE_IN_CALL, AudioManager.MODE_IN_COMMUNICATION) ||
+            runCatching { audio.activePlaybackConfigurations.any { it.audioAttributes.usage in YIELD } || audio.activeRecordingConfigurations.any { it.clientAudioSource in 0..7 } }.getOrDefault(false)
+
     /** 拔掉耳机时暂停，避免突然外放 */
     private val noisy = object : BroadcastReceiver() {
-        override fun onReceive(c: Context, i: Intent) { if (wantPlay) pause() }
+        override fun onReceive(c: Context, i: Intent) { if (wantPlay || yielded) pause() }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -106,6 +143,7 @@ class TtsService : Service() {
     private fun open(id: String, ch: Int, offset: Int, limit: Int) {
         halt()
         wantPlay = true
+        spare = null
         Listening.update(id, true, ch, offset, offset)
         val g = ++loadGen
         io.execute {
@@ -130,6 +168,8 @@ class TtsService : Service() {
     fun play() {
         if (closed) return
         wantPlay = true
+        yielded = false
+        main.removeCallbacks(listenAround)
         errors = 0
         if (book == null || text == null) return
         if (audio.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_FAILED) { pause(); return } // 正在通话
@@ -139,7 +179,7 @@ class TtsService : Service() {
 
     fun pause() {
         wantPlay = false
-        resumeOnFocus = false
+        yielded = false
         halt()
         Silence.stop()
         if (wake.isHeld) wake.release()
@@ -154,7 +194,7 @@ class TtsService : Service() {
         }
     }
 
-    fun reload() { if (wantPlay && text != null) startSpeaking() }
+    fun reload() { spare = null; errors = 0; if (wantPlay && text != null) startSpeaking() }
 
     private fun restart() { publish(); if (wantPlay) startSpeaking() }
 
@@ -198,13 +238,39 @@ class TtsService : Service() {
             val engine = tts
             when {
                 text == null || engine == null -> Unit
-                !ttsReady -> if (quiet > 20_000) { dropTts(); pause(); Listening.fail(Listening.Error.NO_ENGINE) }
-                quiet > 5_000 && !engine.isSpeaking -> {
-                    dropTts()
-                    if (++errors >= 3) { pause(); Listening.fail(Listening.Error.FAILED) } else startSpeaking()
-                }
+                !ttsReady -> if (quiet > 20_000) recover(Listening.Error.NO_ENGINE)
+                // 正常播放时不断有回调。引擎说自己在读，却一直没有动静，是卡死了；它的进程不结束，重连也没有用
+                quiet > STUCK_MS -> { if (ttsEngine == packageName) VoiceService.kill(this@TtsService); recover(Listening.Error.FAILED) }
+                quiet > 5_000 && !engine.isSpeaking -> recover(Listening.Error.FAILED)
             }
         }
+    }
+
+    /**
+     * 引擎没反应或出错：先重连；还停在同一句就跳过它；再不行就换手机上别的引擎接着读，
+     * 不能让人睡前听着听着没声音了。都不行才停下来报告。
+     */
+    private fun recover(e: Listening.Error) {
+        dropTts()
+        val at = chapter to sentence
+        val again = at == badAt
+        badAt = at
+        errors++
+        if (e == Listening.Error.NO_ENGINE || errors > 3) {
+            val other = if (spare == null) another() else null
+            if (other == null) { pause(); Listening.fail(e); return }
+            spare = other
+            errors = 0
+            Toast.makeText(this, "选的声音没有反应，先换成手机上的另一个声音接着读", Toast.LENGTH_LONG).show()
+        } else if (again && sentence < text!!.sentences.size - 1) { sentence++; badAt = -1 to -1 }
+        startSpeaking()
+    }
+
+    /** 手机上除了正在用的和本应用自带的以外，还有哪个引擎 */
+    private fun another(): String? {
+        val all = packageManager.queryIntentServices(Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE), 0).map { it.serviceInfo.packageName }
+        val main = Settings.Secure.getString(contentResolver, Settings.Secure.TTS_DEFAULT_SYNTH)
+        return (listOfNotNull(main) + all).firstOrNull { it in all && it != packageName && it != ttsEngine.ifEmpty { main } }
     }
 
     private fun dropTts() { ttsToken++; tts?.shutdown(); tts = null; ttsReady = false }
@@ -236,10 +302,11 @@ class TtsService : Service() {
 
     /** 引擎就绪返回 true；否则开始初始化，完成后自动继续。 */
     private fun ensureTts(): Boolean {
-        if (tts != null && ttsEngine == choice.engine) return ttsReady
+        val want = spare ?: choice.engine
+        if (tts != null && ttsEngine == want) { if (!ttsReady) watch(); return ttsReady }
         tts?.shutdown()
         ttsReady = false
-        ttsEngine = choice.engine
+        ttsEngine = want
         val token = ++ttsToken
         watch()
         // 某些引擎会在构造函数返回之前回调，所以一律转到主线程队列里处理
@@ -250,11 +317,8 @@ class TtsService : Service() {
                     ttsReady = true
                     tts?.setOnUtteranceProgressListener(progress)
                     if (wantPlay && text != null) startSpeaking()
-                } else {
-                    dropTts()
-                    pause()
-                    Listening.fail(Listening.Error.NO_ENGINE)
-                }
+                } else if (wantPlay && text != null) recover(Listening.Error.NO_ENGINE)
+                else { dropTts(); pause(); Listening.fail(Listening.Error.NO_ENGINE) }
             }
         }, ttsEngine.ifEmpty { null })
         return false
@@ -264,7 +328,7 @@ class TtsService : Service() {
 
     private fun selectVoice(t: TextToSpeech): Boolean {
         val choice = choice
-        if (choice.voice.isNotEmpty()) {
+        if (choice.voice.isNotEmpty() && spare == null) {
             val v = runCatching { t.voices }.getOrNull()?.firstOrNull { it.name == choice.voice }
             if (v != null && t.setVoice(v) == TextToSpeech.SUCCESS) return true
         }
@@ -278,9 +342,7 @@ class TtsService : Service() {
         while (queued < t.sentences.size && queued <= sentence + 2) {
             val s = SentenceSplitter.speakable(t.text, t.sentences[queued])
             if (engine.speak(s, TextToSpeech.QUEUE_ADD, ahead(t, queued + 1), "$gen/$queued") != TextToSpeech.SUCCESS) {
-                // 引擎进程被系统回收时会走到这里：重连一次，再失败才报错
-                if (errors++ < 2) { dropTts(); startSpeaking() }
-                else { pause(); Listening.fail(Listening.Error.FAILED) }
+                recover(Listening.Error.FAILED) // 引擎进程被系统回收时会走到这里
                 return
             }
             queued++
@@ -289,7 +351,7 @@ class TtsService : Service() {
 
     /** 离线人声靠它提前合成后面两句；其他引擎会忽略这个参数 */
     private fun ahead(t: ChapterText, i: Int): Bundle? =
-        if (ttsEngine != packageName) null else t.sentences.subList(minOf(i, t.sentences.size), minOf(i + 2, t.sentences.size)).ifEmpty { null }?.let { l -> Bundle().apply { putString(VoiceService.NEXT, l.joinToString("\n") { SentenceSplitter.speakable(t.text, it) }) } }
+        if (ttsEngine != packageName || errors > 0) null else t.sentences.subList(minOf(i, t.sentences.size), minOf(i + 2, t.sentences.size)).ifEmpty { null }?.let { l -> Bundle().apply { putString(VoiceService.NEXT, l.joinToString("\n") { SentenceSplitter.speakable(t.text, it) }) } }
 
     private val progress = object : UtteranceProgressListener() {
         private fun on(id: String?, block: (Int) -> Unit) {
@@ -309,14 +371,17 @@ class TtsService : Service() {
             Listening.update(book?.meta?.id, true, chapter, s.start, s.end, s.start + start)
         }
 
-        override fun onDone(id: String?) = on(id) { errors = 0; finished(it) }
+        override fun onBeginSynthesis(id: String?, rate: Int, format: Int, channels: Int) { lastEvent = SystemClock.uptimeMillis() }
+        override fun onAudioAvailable(id: String?, audio: ByteArray?) { lastEvent = SystemClock.uptimeMillis() }
+
+        override fun onDone(id: String?) = on(id) { errors = 0; badAt = -1 to -1; finished(it) }
 
         @Deprecated("Deprecated in Java")
         @Suppress("OVERRIDE_DEPRECATION")
         override fun onError(id: String?) = onError(id, TextToSpeech.ERROR)
 
         override fun onError(id: String?, code: Int) = on(id) {
-            if (++errors >= 3) { pause(); Listening.fail(Listening.Error.FAILED) } else finished(it)
+            if (++errors >= 3) recover(Listening.Error.FAILED) else finished(it)
         }
     }
 
@@ -474,6 +539,11 @@ class TtsService : Service() {
         const val STOP = "stop"
         private const val CHANNEL = "tts"
         private const val NOTIFICATION = 1
+        /** 别的应用的声音在这么久以内停下，就接着读 */
+        private const val SHORT_SOUND = 30_000L
+        private const val CALL = 3 * 3600_000L
+        private val YIELD = intArrayOf(AudioAttributes.USAGE_ALARM, AudioAttributes.USAGE_NOTIFICATION_RINGTONE, AudioAttributes.USAGE_VOICE_COMMUNICATION, AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING)
+        private const val STUCK_MS = 40_000L
         private const val WATCH_MS = 3_000L
         private val ATTRS: AudioAttributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
         var instance: TtsService? = null

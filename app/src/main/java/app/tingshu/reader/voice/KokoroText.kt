@@ -46,15 +46,28 @@ class KokoroText(private val lexicon: File) {
 
     companion object {
         private const val PIECE = 24
+        const val MOST = 48
         private const val COMMAS = "，、；：,;"
 
-        /** 在停顿处分开，每段不少于 [PIECE] 个字；分得太碎语调会断 */
-        fun pieces(s: String): List<String> {
+        /**
+         * 在停顿处分开，每段不少于 [PIECE] 个字；分得太碎语调会断。
+         * 一段越长，合成时占的内存越多，所以没有停顿也不能超过 [MOST] 个字。
+         */
+        fun pieces(s: String, least: Int = PIECE): List<String> {
             val out = ArrayList<String>()
             var from = 0
-            for (i in s.indices) if (s[i] in COMMAS && i + 1 - from >= PIECE && s.length - i - 1 >= PIECE / 2) { out.add(s.substring(from, i + 1)); from = i + 1 }
+            for (i in s.indices) if (s[i] in COMMAS && i + 1 - from >= least && s.length - i - 1 >= PIECE / 2) { out.add(s.substring(from, i + 1)); from = i + 1 }
             out.add(s.substring(from))
-            return out
+            return out.flatMap { cut(it) }
+        }
+
+        private fun cut(s: String): List<String> {
+            if (s.length <= MOST) return listOf(s)
+            // 先找靠中间的停顿，其次是空格，实在没有就从字中间断开，但不拆开英文单词和数字
+            val middle = MOST * 2 / 3
+            fun near(ok: (Int) -> Boolean) = (MOST / 3 until MOST).filter(ok).minByOrNull { Math.abs(it - middle) }
+            val at = near { s[it] in COMMAS || s[it] in "…—”）》" } ?: near { s[it].isWhitespace() } ?: near { !(s[it].code < 128 && s[it + 1].code < 128) && !s[it].isHighSurrogate() && !s[it + 1].isLowSurrogate() } ?: (MOST - 1)
+            return listOf(s.substring(0, at + 1)) + cut(s.substring(at + 1))
         }
 
         private val WORD = Regex("[A-Za-z]+(?:'[A-Za-z]+)*")

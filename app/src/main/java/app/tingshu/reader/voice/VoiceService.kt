@@ -1,6 +1,9 @@
 package app.tingshu.reader.voice
 
+import android.app.ActivityManager
+import android.content.Context
 import android.media.AudioFormat
+import android.os.Process
 import android.speech.tts.SynthesisCallback
 import android.speech.tts.SynthesisRequest
 import android.speech.tts.TextToSpeech
@@ -103,7 +106,7 @@ class VoiceService : TextToSpeechService() {
     /** 慢一些的模型，长句分段合成，前一段好了就先播 */
     private fun submit(k: Key): List<Future<Audio>> {
         val v = voices.find(k.voice)
-        val parts = if (v?.english(k.voice) == true) EnglishText.pieces(k.text) else if (v?.id in SLOW) KokoroText.pieces(k.text) else listOf(k.text)
+        val parts = if (v?.english(k.voice) == true) EnglishText.pieces(k.text) else if (v?.id in SLOW) KokoroText.pieces(k.text) else KokoroText.pieces(k.text, KokoroText.MOST)
         return parts.mapIndexed { i, t -> submit(k.copy(text = t), i == parts.lastIndex) }
     }
 
@@ -121,8 +124,22 @@ class VoiceService : TextToSpeechService() {
             pcm[i * 2] = x.toByte(); pcm[i * 2 + 1] = (x shr 8).toByte()
         }
         Log.i(TAG, "${k.voice}: ${s.size * 1000L / a.sampleRate} ms of speech in ${(System.nanoTime() - began) / 1_000_000} ms")
+        slim()
         Audio(pcm, a.sampleRate)
     }
+
+    /**
+     * 底层库合成过一个长句之后，占的内存就一直不还，听久了会被系统当成太占内存而结束，声音就没了。
+     * 所以超过 [ROOM] 就释放模型，下一句重新装，要一两秒，后面的句子是提前合成的，听不出来。
+     */
+    private fun slim() {
+        if (used() - base < ROOM) return
+        Log.i(TAG, "memory ${used()} MB, reloading $modelId")
+        model?.release(); model = null
+    }
+    private var base = 0
+    /** 这个进程现在占的内存，MB */
+    private fun used() = runCatching { File("/proc/self/statm").readText().split(' ')[1].toInt() / 256 }.getOrDefault(0)
 
     private fun speak(v: OfflineVoice, who: Speaker?, text: String, speed: Float): GeneratedAudio {
         val english = who != null && v.english(v.id(who))
@@ -197,7 +214,7 @@ class VoiceService : TextToSpeechService() {
             model = OfflineTtsModelConfig(vits = OfflineTtsVitsModelConfig(model = p("zh_CN-chaowen-medium.onnx"), lexicon = p("lexicon.txt"), tokens = p("tokens.txt")), numThreads = threads),
             ruleFsts = listOf("phone.fst", "date.fst", "number.fst").joinToString(",") { p(it) }
         )
-        return OfflineTts(config = c).also { model = it; modelId = id }
+        return OfflineTts(config = c).also { model = it; modelId = id; base = used() }
     }
 
     override fun onDestroy() {
@@ -209,6 +226,9 @@ class VoiceService : TextToSpeechService() {
     companion object {
         /** 朗读服务用这个参数预告后面的句子，每句一行 */
         const val NEXT = "app.tingshu.next"
+        /** 底层库卡死时，只能结束这个进程；下次用到时系统会重新启动它 */
+        fun kill(c: Context) = c.getSystemService(ActivityManager::class.java).runningAppProcesses.orEmpty().filter { it.processName == "${c.packageName}:voice" }.forEach { Process.killProcess(it.pid) }
+        private const val ROOM = 500
         private const val TAG = "TingshuVoice"
         /** 同一个 Kokoro，换成读英文的设置 */
         private const val ENGLISH = OfflineVoices.KOKORO + ":en"
