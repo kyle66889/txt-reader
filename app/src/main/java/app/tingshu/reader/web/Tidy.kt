@@ -36,6 +36,9 @@ object Tidy {
         return if (s == name) "" else s
     }
 
+    /** 显示用：有的书源在“最新章节”里放的是连载状态 */
+    fun newest(s: String) = if (s.isEmpty() || Regex("^(?:状态|更新)[:：]").containsMatchIn(s)) s else if (s in setOf("完结", "已完结", "全集完结", "连载", "连载中")) "状态：$s" else "最新：$s"
+
     fun latest(raw: String): String = first(raw).replace(Regex("^(?:最新章节|最新更新|最新|更新至?|更新到)\\s*[:：]?\\s*"), "").trim().take(60)
 
     /** 比较书名、作者时不看空格和标点 */

@@ -103,6 +103,7 @@ class SourceSwitcher(private val a: Activity, private val book: WebBook, private
                 if (a.isDestroyed || !busy.isShowing) return@post // 已取消
                 busy.dismiss()
                 got.mapCatching { (info, i) ->
+                    Downloads.stop(book.meta.id) // 还在下的是旧书源的
                     BookStore.get(a).switchWeb(book.meta.id, r, info, i, offset)
                     // 原来的书源也留在名单里，随时能换回去
                     found.remove(r); found.add(0, book.asResult())

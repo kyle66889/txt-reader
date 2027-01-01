@@ -19,7 +19,7 @@ import java.util.concurrent.Executors
  * 书源里的书。目录存在本地，正文读到哪里下载到哪里并缓存，看过的章节断网也能读。
  * 书源在加入时存了一份在书里，以后删掉书源不影响这本书。
  */
-class WebBook(meta: BookMeta, chapters: List<Chapter>, private val dir: File, private val cache: File) : Book(meta, chapters, null), AudioBook {
+class WebBook(meta: BookMeta, chapters: List<Chapter>, private val dir: File, private val cache: File, /** 用户下载到本地的，不参加系统备份 */ private val store: File) : Book(meta, chapters, null), AudioBook {
     private val web = JSONObject(File(dir, "web.json").readText())
     private val urls = web.getJSONArray("chapters")
     private val vars = web.getJSONObject("vars").let { o -> o.keys().asSequence().associateWith { o.getString(it) } }
@@ -76,7 +76,7 @@ class WebBook(meta: BookMeta, chapters: List<Chapter>, private val dir: File, pr
     /** 图片文件。看的时候存在系统可以清理的缓存里；[keep] 是用户要求缓存的，一直留着 */
     fun picture(url: String, keep: Boolean = false): File {
         val name = MessageDigest.getInstance("SHA-1").digest(url.toByteArray()).joinToString("") { "%02x".format(it) }
-        val kept = File(File(dir, "pictures"), name)
+        val kept = File(File(store, "pictures"), name)
         val seen = File(cache, name)
         synchronized(locks.getOrPut(kept.path) { Any() }) {
             if (kept.length() > 0) return kept
@@ -97,7 +97,39 @@ class WebBook(meta: BookMeta, chapters: List<Chapter>, private val dir: File, pr
         }
     }
 
-    private fun sound(index: Int): Pair<File, File> = file(index).name.let { File(File(dir, "audio"), it) to File(cache, it) }
+    private fun sound(index: Int): Pair<File, File> = file(index).name.let { File(File(store, "audio"), it) to File(cache, it) }
+
+    init {
+        // 2.3 以前下载在书的文件夹里，会被系统拿去备份，太大时连进度都备份不了
+        for (n in listOf("audio", "pictures")) File(dir, n).let { old -> if (old.isDirectory) { val to = File(store, n); store.mkdirs(); if (to.exists() || !old.renameTo(to)) old.listFiles()?.forEach { f -> to.mkdirs(); f.renameTo(File(to, f.name)) }; old.delete() } }
+    }
+
+    private fun mark(index: Int) = File(File(store, "pictures"), file(index).name + ".ok")
+
+    /** 这一章已经下载到本地 */
+    fun kept(index: Int) = when (meta.kind) { Kind.NOVEL -> file(index); Kind.COMIC -> mark(index); Kind.AUDIO -> sound(index).first }.exists()
+    fun kept(): Set<Int> {
+        val names = (if (meta.kind == Kind.NOVEL) File(dir, "text") else File(store, if (meta.kind == Kind.COMIC) "pictures" else "audio")).list()?.toHashSet().orEmpty()
+        return if (names.isEmpty()) emptySet() else chapters.indices.filterTo(HashSet()) { file(it).name + (if (meta.kind == Kind.COMIC) ".ok" else "") in names }
+    }
+    fun keptSize() = store.walkBottomUp().filter { it.isFile }.sumOf { it.length() }
+    fun dropKept() { store.deleteRecursively() }
+    val room get() = dir.usableSpace
+
+    /** 把这一章下载到本地 */
+    fun keep(index: Int, stop: () -> Boolean) {
+        when (meta.kind) {
+            Kind.NOVEL -> load(index)
+            Kind.AUDIO -> download(index, true, stop)
+            Kind.COMIC -> {
+                fun all(l: List<String>) = l.forEach { if (stop()) throw InterruptedException(); picture(it, true) }
+                // 网址过期的重新取一次
+                try { all(pictures(index)) } catch (e: HttpException) { forget(index); all(pictures(index)) }
+                mark(index).writeText("")
+            }
+        }
+        if (!dir.exists()) { store.deleteRecursively(); throw IOException("书已删除") }
+    }
 
     /** 有声书的一集：下载过就放本机的，没有就现取网址。网址常常很快失效，所以不存 */
     override fun track(index: Int): Track {
@@ -127,7 +159,7 @@ class WebBook(meta: BookMeta, chapters: List<Chapter>, private val dir: File, pr
                 if (keep) seen.delete()
             } finally { t.delete() }
         }
-        if (!dir.exists()) { dir.deleteRecursively(); cache.deleteRecursively() }
+        if (!dir.exists()) { dir.deleteRecursively(); cache.deleteRecursively(); store.deleteRecursively() }
     }
 
     private fun format(i: Int, raw: String): ChapterText {
@@ -160,6 +192,7 @@ class WebBook(meta: BookMeta, chapters: List<Chapter>, private val dir: File, pr
         private const val ROOM = 600L shl 20
         private fun caches(context: android.content.Context) = File(context.cacheDir, "comic")
         fun cache(context: android.content.Context, id: String) = File(caches(context), id)
+        fun store(context: android.content.Context, id: String) = File(File(context.noBackupFilesDir, "downloads"), id)
         fun trim(context: android.content.Context, room: Long = ROOM) {
             val all = caches(context).walkBottomUp().filter { it.isFile }.map { Triple(it, it.length(), it.lastModified()) }.sortedByDescending { it.third }.toList()
             var sum = 0L

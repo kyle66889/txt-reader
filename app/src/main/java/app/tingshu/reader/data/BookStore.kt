@@ -69,7 +69,7 @@ class BookStore private constructor(private val context: Context) {
             a.getJSONArray(i).let { Chapter(it.getString(0), it.getInt(1), it.getInt(2), it.getInt(3) == 1) }
         }
         var meta = readMeta(dir)
-        if (meta.web) { Browser.init(context); return WebBook(meta, list, dir, WebBook.cache(context, id)) }
+        if (meta.web) { Browser.init(context); return WebBook(meta, list, dir, WebBook.cache(context, id), WebBook.store(context, id)) }
         if (meta.kind == Kind.AUDIO) return LocalAudio(meta, list, JSONArray(File(dir, "audio.json").readText()).let { a -> (0 until a.length()).map { a.getString(it) } })
         val file = File(dir, "text.u16")
         if (meta.lang.isEmpty()) meta = meta.copy(lang = language(middle(file))).also { writeMeta(dir, it) }
@@ -261,6 +261,7 @@ class BookStore private constructor(private val context: Context) {
     fun delete(id: String) {
         File(root, id).deleteRecursively()
         WebBook.cache(context, id).deleteRecursively()
+        WebBook.store(context, id).deleteRecursively()
         progress.edit().remove(id).apply()
         sources.edit().remove(id).apply()
     }

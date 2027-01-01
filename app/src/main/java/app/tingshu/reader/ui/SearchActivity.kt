@@ -97,7 +97,7 @@ class SearchActivity : Activity() {
             val done = if (p.stopped) "已停止 · " else ""
             status(if (!p.finished) "正在搜索 ${p.done}/${p.total} · 找到 $n 本"
                 else if (hits.isEmpty() && p.locked.isEmpty()) done + (if (p.failed == p.done && !p.stopped) "书源都没有响应，请检查网络或书源" else "没有找到")
-                else done + "找到 $n 本" + (if (p.silent > 0) " · ${p.silent} 个书源没有响应" else "") + if (p.locked.isNotEmpty()) " · ${p.locked.size} 个要验证，点这里" else "")
+                else done + "找到 $n 本" + (if (p.silent > 0) " · ${p.silent} 个没响应" else "") + if (p.locked.isNotEmpty()) " · ${p.locked.size} 个要验证，点这里" else "")
         }.start()
     }
 
@@ -158,9 +158,9 @@ class SearchActivity : Activity() {
             if (h == null) return view
             view.findViewById<CoverView>(R.id.cover).let { cover(it, h) }
             text(R.id.name, marked(h.first.name))
-            view.findViewById<TextView>(R.id.author).text = listOf(h.author.ifEmpty { "作者不详" }, h.all.firstOrNull { it.kind.isNotEmpty() }?.kind.orEmpty()).filter { it.isNotEmpty() }.joinToString(" · ")
+            view.findViewById<TextView>(R.id.author).text = h.all.firstOrNull { it.kind.isNotEmpty() }?.kind.orEmpty().let { k -> listOf(h.author.ifEmpty { if (kind == Kind.AUDIO && k.isNotEmpty()) "" else "作者不详" }, k) }.filter { it.isNotEmpty() }.joinToString(" · ")
             text(R.id.count, if (h.all.size > 1) "${h.all.size} 个书源" else h.first.source.name)
-            text(R.id.latest, h.all.firstOrNull { it.latest.isNotEmpty() }?.let { "最新：${it.latest}" }.orEmpty())
+            text(R.id.latest, h.all.firstOrNull { it.latest.isNotEmpty() }?.let { Tidy.newest(it.latest) }.orEmpty())
             text(R.id.intro, h.all.firstOrNull { it.intro.isNotEmpty() }?.let { "简介：${it.intro}" }.orEmpty())
             return view
         }
@@ -180,7 +180,7 @@ class SearchActivity : Activity() {
         text(R.id.name, h.first.name)
         text(R.id.author, h.author.ifEmpty { "作者不详" })
         text(R.id.kind, h.all.firstOrNull { it.kind.isNotEmpty() }?.kind.orEmpty())
-        text(R.id.latest, h.all.firstOrNull { it.latest.isNotEmpty() }?.let { "最新：${it.latest}" }.orEmpty())
+        text(R.id.latest, h.all.firstOrNull { it.latest.isNotEmpty() }?.let { Tidy.newest(it.latest) }.orEmpty())
         text(R.id.intro, h.all.maxByOrNull { it.intro.length }?.intro.orEmpty())
         head.findViewById<TextView>(R.id.intro).movementMethod = android.text.method.ScrollingMovementMethod()
         text(R.id.pick, if (h.all.size > 1) "从哪个书源${kind.verb}（${h.all.size} 个）" else "")

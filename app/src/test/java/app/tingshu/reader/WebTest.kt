@@ -530,7 +530,7 @@ class WebScreenTest {
         assertEquals("可用书源 3 个", s.findViewById<TextView>(R.id.status).text)
         s.findViewById<EditText>(R.id.query).setText("山中"); s.findViewById<View>(R.id.go).performClick()
         settle { s.findViewById<TextView>(R.id.status).text.startsWith("找到") }
-        assertEquals("找到 1 本 · 1 个书源没有响应", s.findViewById<TextView>(R.id.status).text)
+        assertEquals("找到 1 本 · 1 个没响应", s.findViewById<TextView>(R.id.status).text)
         val list = s.findViewById<ListView>(R.id.results)
         assertEquals("同一本书合并成一条，不相关的收起来", 2, list.adapter.count)
         assertEquals("另有 1 本书名里没有“山中”，点这里显示", list.getChildAt(1).findViewById<TextView>(R.id.more).text.toString())
@@ -622,12 +622,12 @@ class WebScreenTest {
         s.findViewById<EditText>(R.id.query).setText("山中"); s.findViewById<View>(R.id.go).performClick()
         val status = s.findViewById<TextView>(R.id.status)
         settle { status.text.startsWith("找到") }
-        assertEquals("找到 1 本 · 1 个书源没有响应 · 1 个要验证，点这里", status.text.toString())
+        assertEquals("找到 1 本 · 1 个没响应 · 1 个要验证，点这里", status.text.toString())
         status.performClick(); shadowOf(ShadowAlertDialog.getLatestAlertDialog()).clickOnItem(0); main.idle()
         val i = shadowOf(s).nextStartedActivityForResult.intent
         assertEquals(site.base + "/verify", i.getStringExtra("url"))
         Http.setCookies(site.base, "pass=1"); shadowOf(s).receiveResult(i, android.app.Activity.RESULT_OK, null)
-        settle { status.text.toString() == "找到 2 本 · 1 个书源没有响应" }
+        settle { status.text.toString() == "找到 2 本 · 1 个没响应" }
         Http.clearCookies(site.base)
     }
 
@@ -711,7 +711,7 @@ class WebListenTest {
         assertEquals("可用书源 3 个", s.findViewById<TextView>(R.id.status).text)
         s.findViewById<EditText>(R.id.query).setText("山中"); s.findViewById<View>(R.id.go).performClick()
         settle { s.findViewById<TextView>(R.id.status).text.startsWith("找到") }
-        assertEquals("找到 1 本 · 1 个书源没有响应", s.findViewById<TextView>(R.id.status).text)
+        assertEquals("找到 1 本 · 1 个没响应", s.findViewById<TextView>(R.id.status).text)
         val list = s.findViewById<ListView>(R.id.results)
         assertEquals("同一本书合并成一条，不相关的收起来", 2, list.adapter.count)
         assertEquals("另有 1 本书名里没有“山中”，点这里显示", list.getChildAt(1).findViewById<TextView>(R.id.more).text.toString())

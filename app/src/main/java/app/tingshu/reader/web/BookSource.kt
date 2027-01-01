@@ -22,7 +22,7 @@ enum class Kind(val code: Int, val label: String, val unit: String, val verb: St
 /** 一个 Legado（3.0 格式）书源 */
 class BookSource(val json: JSONObject) {
     val url: String = json.optString("bookSourceUrl").trim()
-    val name: String = json.optString("bookSourceName").trim().ifEmpty { url }
+    val name: String = json.optString("bookSourceName").let(::title).ifEmpty { url }
     val group: String = json.optString("bookSourceGroup").trim().let { if (it == "null") "" else it }
     val updated: Long = json.optLong("lastUpdateTime")
     val searchUrl: String = json.optString("searchUrl").trim().let { if (it == "null") "" else it }
@@ -58,6 +58,12 @@ class BookSource(val json: JSONObject) {
         }
     }
 
+    /** 正文规则留空，或者写的就是网址本身：目录里的网址就是音频 */
+    val direct get() = content["content"].orEmpty().trim() in SELF && content["webJs"] == null && content["sourceRegex"] == null
+
+    /** 正文规则取的就是浏览器里播放器的网址 */
+    val player get() = BROWSER in content && PLAYER.containsMatchIn(content["content"].orEmpty())
+
     fun string(k: String): String? = if (json.isNull(k)) null else json.optString(k).takeIf { it.isNotBlank() }
 
     /** 自带登录或设置表单 */
@@ -71,12 +77,16 @@ class BookSource(val json: JSONObject) {
         kind == null -> "不是小说、漫画或有声书"
         url.isEmpty() || !base.startsWith("http", true) -> "没有网址"
         searchUrl.isEmpty() || rules("ruleSearch")["bookList"] == null -> "不支持搜索"
-        rules("ruleToc")["chapterList"] == null || rules("ruleContent")["content"] == null -> "缺少目录或正文规则"
+        rules("ruleToc")["chapterList"] == null || kind != Kind.AUDIO && rules("ruleContent")["content"] == null -> "缺少目录或正文规则"
         else -> null
     }
 
     companion object {
         const val BROWSER = "browser"
+        /** 名字末尾的表情在转存时常变成问号 */
+        fun title(s: String) = s.trim().trimEnd('?', '\uFFFD', ' ')
+        private val SELF = setOf("", "@js:baseUrl", "{{baseUrl}}")
+        private val PLAYER = Regex("(?:jp_audio\\w*|\\b(?:audio|source|video))(?:\\.-?\\d+)?@src$")
         private val GROUP_AUDIO = Regex("有声|听书|音频")
         private val RULE_AUDIO = Regex("jp_audio|\\b(?:audio|source)(?:\\.\\d+)?@src|\\.(?:mp3|m4a)\\b", RegexOption.IGNORE_CASE)
         fun normalize(u: String) = u.trim().trimEnd('/').lowercase().replace(Regex("^https?://"), "").removePrefix("www.").replace("/#", "#")
@@ -250,7 +260,7 @@ class SourceClient internal constructor(val source: BookSource, private val time
             val x = Rules(r.body(), r.url, sc)
             for (item in x.list(listRule)) {
                 val c = x.on(item)
-                val title = clean(c.string(rule["chapterName"])).replace('\n', ' ')
+                val title = clean(c.string(rule["chapterName"])).replace('\n', ' ').let { if (source.kind == Kind.AUDIO && it.isNotEmpty() && it.all(Char::isDigit)) "第${it}集" else it }
                 val url = c.url(rule["chapterUrl"])
                 val volume = yes(c.string(rule["isVolume"]))
                 if (title.isEmpty() || volume || url.isEmpty()) continue // 分卷标题没有正文
@@ -283,10 +293,41 @@ class SourceClient internal constructor(val source: BookSource, private val time
     }
 
     /** 有声书的一集：音频的网址，可能带 ,{选项} */
-    fun audio(book: Map<String, Any?>, vars: Map<String, String>, c: WebChapter, next: String?): String = Media.find(read(book, vars, c, next) { s, r ->
-        // 规则没有从抓到的网址里取出东西时，抓到的就是音频
-        s.ifBlank { r.body().trim().takeIf { Media.isLink(it) }.orEmpty() }
-    }, c.url) ?: throw RuleException(if (c.vip) "这是付费内容，请到原网站听" else "这一集没有取到音频")
+    fun audio(book: Map<String, Any?>, vars: Map<String, String>, c: WebChapter, next: String?): String {
+        val rule = source.content
+        if (source.direct) {
+            if (Media.isFile(c.url) || sounds(c.url)) return c.url
+            return (if (c.vip) null else listen(c.url)) ?: throw RuleException(if (c.vip) "这是付费内容，请到原网站听" else "这一集没有取到音频")
+        }
+        var page = source.player
+        // 规则说的就是浏览器里播放器的网址，直接等它出现
+        val found = if (source.player) null else Media.find(read(book, vars, c, next) { s, r ->
+            val body = r.body().trim()
+            page = body.startsWith("<")
+            // 规则没有从抓到的网址里取出东西时，抓到的就是音频
+            s.ifBlank { body.takeIf { Media.isLink(it) }.orEmpty() }
+        }, c.url)
+        return found ?: (if (page && !c.vip && rule["webJs"] == null && rule["sourceRegex"] == null) listen(c.url) else null)
+            ?: throw RuleException(if (c.vip) "这是付费内容，请到原网站听" else "这一集没有取到音频")
+    }
+
+    /** 只看类型，不下载内容 */
+    private fun sounds(url: String): Boolean {
+        var type = ""
+        Http.fetch(Request.parse(url, headers).also { it.owner = source.key }, timeout, true) { _, t -> type = t.lowercase() }
+        return type.isNotEmpty() && !type.startsWith("text/") && "json" !in type && "xml" !in type
+    }
+
+    /** 网页源码里没有音频时，在看不见的浏览器里打开，等网页自己把网址填进播放器 */
+    private fun listen(url: String): String? {
+        val q = Request.parse(url, headers).also { it.owner = source.key }
+        val p = Browser.load(q, null, Browser.LISTEN, null, maxOf(timeout, 20_000))
+        val link = p.html.trim().takeIf { Media.isLink(it) } ?: return null
+        if (q.headers.keys.any { it.equals("Referer", true) }) return link
+        // 和网页里播放时一样，带上来自哪个网站
+        val from = Regex("^https?://[^/?#]+", RegexOption.IGNORE_CASE).find(p.url)?.value ?: return link
+        return link + "," + JSONObject().put("headers", JSONObject().put("Referer", "$from/"))
+    }
 
     /** 播放器要用的网址和请求头 */
     fun stream(url: String): Pair<String, Map<String, String>> = Request.parse(url, headers).let { it.owner = source.key; it.url to Http.playerHeaders(it) }
@@ -295,7 +336,7 @@ class SourceClient internal constructor(val source: BookSource, private val time
     fun download(url: String, to: java.io.File, stop: () -> Boolean) {
         val r = Request.parse(url, headers).also { it.owner = source.key }
         Http.fetch(r, timeout, true) { s, type ->
-            if (Media.isList(r.url) || type.contains("mpegurl", true)) throw RuleException("这一集是分段播放的，不能缓存")
+            if (Media.isList(r.url) || type.contains("mpegurl", true)) throw RuleException("这一集是分段播放的，不能下载")
             if (type.startsWith("text/", true) || type.contains("json", true)) throw RuleException("下载到的不是音频")
             to.outputStream().use { o -> val b = ByteArray(1 shl 16); while (true) { if (stop()) throw InterruptedException(); val n = s.read(b); if (n < 0) break; o.write(b, 0, n) } }
         }

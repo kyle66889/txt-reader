@@ -23,6 +23,16 @@ class VerifyException(val url: String) : RuleException("这个网站要先登录
 object Browser {
     class Page(val url: String, val html: String)
 
+    /**
+     * 听书网站大多由网页脚本向服务器要到音频网址，再填进播放器，所以要反复看，直到播放器里有网址为止。
+     * 播放器也可能在同一网站的内嵌网页里
+     */
+    const val LISTEN = """(function(){function f(d){var t=['audio','video'];for(var k=0;k<2;k++){var l=d.querySelectorAll(t[k]+','+t[k]+' source');for(var i=0;i<l.length;i++){var s=l[i].currentSrc||l[i].src||'';if(/^https?:/i.test(s)&&s.split('#')[0]!==d.location.href.split('#')[0])return s}}var w=d.querySelectorAll('iframe');for(var j=0;j<w.length;j++){try{var r=f(w[j].contentDocument);if(r)return r}catch(e){}}return ''}return f(document)})()"""
+    private val NOTICE = Regex("[本该此章集需请要].{0,10}(?:收费|付费|购买)|登录后|过快|过于频繁|(?:无法|不能)(?:播放|收听)|已?下架|版权(?:原因|问题|限制|方)")
+
+    /** 网页上说明为什么不能听的那句话 */
+    internal fun notice(text: String): String? = text.lineSequence().map { it.trim() }.firstOrNull { it.length in 4..60 && NOTICE.containsMatchIn(it) }
+
     /** 每个 WebView 都很占内存，搜索时同时最多开三个 */
     const val SLOTS = 3
     /** 多留一个给正在读的书 */
@@ -154,6 +164,7 @@ object Browser {
         @Volatile var error: Exception? = null
         private var view: WebView? = null
         private var polling = false
+        private val listening = js == LISTEN
         private var length = -1
         private var closed = false
 
@@ -175,7 +186,7 @@ object Browser {
                     override fun onRenderProcessGone(v: WebView, d: RenderProcessGoneDetail?): Boolean { fail(IOException("网页崩溃了")); close(); return true }
                     override fun shouldInterceptRequest(v: WebView, q: WebResourceRequest): WebResourceResponse? {
                         val u = q.url.toString()
-                        if (source != null && page == null && source.containsMatchIn(u)) finish(Page(r.url, u))
+                        if (page == null && (source?.containsMatchIn(u) ?: (listening && Media.isFile(u)))) finish(Page(r.url, u))
                         return null
                     }
                 }
@@ -183,6 +194,8 @@ object Browser {
                 val headers = r.headers.filterKeys { !it.equals("User-Agent", true) && !it.equals("Cookie", true) }
                 if (html != null) w.loadDataWithBaseURL(r.url.ifEmpty { null }, html, "text/html", "UTF-8", null)
                 else if (r.method == "POST") w.postUrl(r.url, r.bodyBytes() ?: ByteArray(0)) else w.loadUrl(r.url, headers)
+                // 广告脚本可能一直打不开，不等网页全部加载完
+                if (listening) { polling = true; main.postDelayed({ poll() }, 500) }
             } catch (e: Throwable) { fail(IOException("手机上没有可用的 WebView")) } // 个别手机停用了系统 WebView
             begun.countDown()
         }
@@ -210,7 +223,16 @@ object Browser {
             }
         }
 
-        fun settle() { if (!closed && source == null) read { s -> if (s.length > 100 || js != null && s.isNotBlank()) finish(Page(view?.url ?: r.url, s)) else fail(java.net.SocketTimeoutException("网页没有响应")) } else fail(java.net.SocketTimeoutException("网页没有响应")) }
+        fun settle() { if (listening) explain() else if (!closed && source == null) read { s -> if (s.length > 100 || js != null && s.isNotBlank()) finish(Page(view?.url ?: r.url, s)) else fail(java.net.SocketTimeoutException("网页没有响应")) } else fail(java.net.SocketTimeoutException("网页没有响应")) }
+
+        private fun explain() {
+            val w = view ?: return fail(java.net.SocketTimeoutException("网页没有响应"))
+            w.evaluateJavascript("document.body?document.body.innerText:''") { s ->
+                val text = runCatching { JSONTokener(s).nextValue() }.getOrNull() as? String
+                val why = notice(text.orEmpty())
+                if (why != null) fail(RuleException("网站提示：$why")) else if (text.isNullOrBlank()) fail(java.net.SocketTimeoutException("网页没有响应")) else finish(Page(w.url ?: r.url, ""))
+            }
+        }
 
         fun close() { closed = true; view?.run { stopLoading(); destroy() }; view = null }
     }

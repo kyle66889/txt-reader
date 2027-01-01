@@ -1,6 +1,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- 下载有声书、漫画前看是不是在用手机流量 -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- 下载离线人声，以及访问用户自己导入的书源 -->
@@ -36,6 +39,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </service>
+        <service android:name=".web.DownloadService" android:exported="false" android:foregroundServiceType="dataSync" />
         <service android:name=".tts.AudioService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
         <service android:name=".tts.TtsService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
     </application>

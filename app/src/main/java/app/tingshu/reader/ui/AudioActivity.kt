@@ -18,6 +18,7 @@ import app.tingshu.reader.data.Book
 import app.tingshu.reader.data.BookStore
 import app.tingshu.reader.data.Prefs
 import app.tingshu.reader.tts.Listening
+import app.tingshu.reader.web.Downloads
 import app.tingshu.reader.web.WebBook
 
 /** 有声书的播放页。离开这里也会继续播 */
@@ -31,6 +32,7 @@ class AudioActivity : Activity(), Listening.Listener {
     private var place = 0 to 0
     private val on get() = Listening.bookId == book.meta.id
     private var dragging = false
+    private var shown = -1
     private val seek get() = findViewById<SeekBar>(R.id.seek)
 
     override fun onCreate(state: Bundle?) {
@@ -55,6 +57,8 @@ class AudioActivity : Activity(), Listening.Listener {
         click(R.id.btn_toc) { toc() }
         click(R.id.btn_timer) { timer() }
         click(R.id.btn_speed) { speed() }
+        findViewById<View>(R.id.btn_download).visibility = if (book is WebBook) View.VISIBLE else View.GONE // 手机里的文件不用下载
+        click(R.id.btn_download) { (book as? WebBook)?.let { downloadMenu(it, now()) } }
         seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(s: SeekBar, v: Int, user: Boolean) { if (user) findViewById<TextView>(R.id.position).text = clock(v) }
             override fun onStartTrackingTouch(s: SeekBar) { dragging = true }
@@ -91,8 +95,11 @@ class AudioActivity : Activity(), Listening.Listener {
         onListeningChanged()
     }
 
-    override fun onStart() { super.onStart(); Listening.add(this); if (::book.isInitialized) onListeningChanged() }
-    override fun onStop() { super.onStop(); Listening.remove(this); main.removeCallbacks(tick) }
+    private val downloads = Downloads.Listener { showDownload() }
+    private fun showDownload() { findViewById<TextView>(R.id.btn_download_text).text = Downloads.of(book.meta.id)?.label ?: if ((book as? WebBook)?.kept(now()) == true) "已下载" else "下载" }
+
+    override fun onStart() { super.onStart(); Listening.add(this); Downloads.add(downloads); if (::book.isInitialized) { shown = -1; onListeningChanged() } }
+    override fun onStop() { super.onStop(); Listening.remove(this); Downloads.remove(downloads); main.removeCallbacks(tick) }
 
     /** 定时的倒数每秒变一次 */
     private val tick = object : Runnable { override fun run() { showTimer(); main.postDelayed(this, 1_000) } }
@@ -114,6 +121,7 @@ class AudioActivity : Activity(), Listening.Listener {
         val playing = on && Listening.playing
         findViewById<ImageButton>(R.id.play).apply { setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play); contentDescription = if (playing) "暂停" else "播放" }
         findViewById<TextView>(R.id.btn_speed_text).text = "${label(prefs.audioSpeed)} 倍"
+        if (shown != c) { shown = c; showDownload() }
         showTimer()
         main.removeCallbacks(tick); if (on && Listening.timerAt > 0) main.postDelayed(tick, 1_000)
     }
@@ -129,8 +137,12 @@ class AudioActivity : Activity(), Listening.Listener {
 
     private fun toc() {
         val current = now()
+        val kept = (book as? WebBook)?.kept().orEmpty()
         val rows = object : ArrayAdapter<String>(this, R.layout.item_chapter, book.chapters.map { it.title }) {
-            override fun getView(i: Int, v: View?, parent: ViewGroup) = (super.getView(i, v, parent) as TextView).apply { setTextColor(getColor(if (i == current) R.color.brand else R.color.ink)) }
+            override fun getView(i: Int, v: View?, parent: ViewGroup) = (super.getView(i, v, parent) as TextView).apply {
+                setTextColor(getColor(if (i == current) R.color.brand else R.color.ink))
+                if (i in kept) append(android.text.SpannableString("  已下载").apply { setSpan(android.text.style.ForegroundColorSpan(getColor(R.color.dim)), 0, length, 0); setSpan(android.text.style.RelativeSizeSpan(0.8f), 0, length, 0) })
+            }
         }
         AlertDialog.Builder(this).setTitle("目录 · 共 ${book.chapters.size} 集").setAdapter(rows) { _, i -> start(i, 0) }.setNegativeButton("关闭", null).show().listView.apply { isFastScrollEnabled = true; setSelection((current - 3).coerceAtLeast(0)) }
     }

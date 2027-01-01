@@ -17,8 +17,8 @@ android {
         applicationId = "app.tingshu.reader"
         minSdk = 26
         targetSdk = 35
-        versionCode = 15
-        versionName = "2.3"
+        versionCode = 16
+        versionName = "2.4"
         // 模拟器测试时用 -Pabi=x86_64
         ndk { abiFilters += (findProperty("abi") as String?)?.split(",") ?: listOf("arm64-v8a", "armeabi-v7a") }
     }

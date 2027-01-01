@@ -70,7 +70,7 @@ class SourceStore private constructor(context: Context) : SQLiteOpenHelper(conte
     }
 
     fun list(): List<SourceRow> = readableDatabase.rawQuery("SELECT key, name, grp, url, state, note, form, type FROM source ORDER BY rowid", null).use { c ->
-        ArrayList<SourceRow>().also { while (c.moveToNext()) it.add(SourceRow(c.getString(0), c.getString(1), c.getString(2), c.getString(3), SourceState.entries[c.getInt(4)], c.getString(5).orEmpty(), c.getInt(6) == 1, Kind.of(c.getInt(7)) ?: Kind.NOVEL)) }
+        ArrayList<SourceRow>().also { while (c.moveToNext()) it.add(SourceRow(c.getString(0), BookSource.title(c.getString(1)).ifEmpty { c.getString(3) }, c.getString(2), c.getString(3), SourceState.entries[c.getInt(4)], c.getString(5).orEmpty(), c.getInt(6) == 1, Kind.of(c.getInt(7)) ?: Kind.NOVEL)) }
     }
 
     fun get(key: String): BookSource? = readableDatabase.rawQuery("SELECT json FROM source WHERE key = ?", arrayOf(key)).use { if (it.moveToFirst()) BookSource(JSONObject(it.getString(0))) else null }

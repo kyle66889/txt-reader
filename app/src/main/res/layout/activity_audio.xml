@@ -40,6 +40,10 @@
                 <ImageView android:layout_width="24dp" android:layout_height="24dp" android:importantForAccessibility="no" android:src="@drawable/ic_timer" android:tint="@color/ink" />
                 <TextView android:id="@+id/btn_timer_text" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="5dp" android:text="定时关闭" android:textColor="@color/dim" android:textSize="12sp" />
             </LinearLayout>
+            <LinearLayout android:id="@+id/btn_download" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="?android:selectableItemBackgroundBorderless" android:gravity="center" android:orientation="vertical">
+                <ImageView android:layout_width="24dp" android:layout_height="24dp" android:importantForAccessibility="no" android:src="@drawable/ic_download" android:tint="@color/ink" />
+                <TextView android:id="@+id/btn_download_text" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="5dp" android:text="下载" android:textColor="@color/dim" android:textSize="12sp" />
+            </LinearLayout>
             <LinearLayout android:id="@+id/btn_speed" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:background="?android:selectableItemBackgroundBorderless" android:gravity="center" android:orientation="vertical">
                 <ImageView android:layout_width="24dp" android:layout_height="24dp" android:importantForAccessibility="no" android:src="@drawable/ic_speed" android:tint="@color/ink" />
                 <TextView android:id="@+id/btn_speed_text" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="5dp" android:text="1 倍" android:textColor="@color/dim" android:textSize="12sp" />

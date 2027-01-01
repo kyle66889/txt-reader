@@ -241,7 +241,7 @@ class Rules(private val content: Any?, val baseUrl: String, val scope: Scope) {
                 name.startsWith("id.") -> e.getElementsByAttributeValue("id", name.substring(3))
                 name.startsWith("text.") -> e.getElementsContainingOwnText(name.substring(5))
                 else -> e.select(name)
-            }.let { l -> if (name.startsWith("tag.") || name.startsWith("text.")) l.filter { it !== e } else l }
+            } // 都包括自己：列表项本身就是链接时，tag.a@href 取的是它自己的网址
             index(found.size).map { found[it] }
         }
     }

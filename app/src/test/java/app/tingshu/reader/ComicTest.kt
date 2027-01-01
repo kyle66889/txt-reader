@@ -209,11 +209,11 @@ class ComicTest {
             RuntimeEnvironment.setQualifiers("+night"); Robolectric.buildActivity(ShelfActivity::class.java).setup().get().let { main.idle(); settle(); Thread.sleep(150); settle(); shot(it, "38-shelf-night") }; RuntimeEnvironment.setQualifiers("+notnight")
             assertEquals(View.GONE, a.findViewById<View>(R.id.add).visibility); assertEquals("看到第 3 / 5 话 · 50.0%", a.findViewById<TextView>(R.id.resume_info).text.toString())
             a.findViewById<View>(R.id.resume).performClick(); assertEquals(ComicActivity::class.java.name, shadowOf(a).nextStartedActivity.component!!.className)
-            // 缓存后面的话，断网也能看；删书时一起删掉
-            g.onItemLongClickListener!!.onItemLongClick(g, g.getChildAt(0), 0, 0); shadowOf(ShadowAlertDialog.getLatestAlertDialog()).clickOnItem(4)
-            settle { org.robolectric.shadows.ShadowToast.getTextOfLatestToast()?.startsWith("已缓存 3") == true }
+            // 下载后面的话，断网也能看；删书时一起删掉
+            g.onItemLongClickListener!!.onItemLongClick(g, g.getChildAt(0), 0, 0); shadowOf(ShadowAlertDialog.getLatestAlertDialog()).clickOnItem(4); shadowOf(ShadowAlertDialog.getLatestAlertDialog()).clickOnItem(1); ShadowAlertDialog.getLatestAlertDialog().let { assertEquals("现在用的是手机流量", shadowOf(it).title); it.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick(); main.idle() }
+            DownloadService.PAUSE = longArrayOf(0, 0, 0); Robolectric.buildService(DownloadService::class.java).create().startCommand(0, 1); settle { org.robolectric.shadows.ShadowToast.getTextOfLatestToast() == "已下载 3 话" }; assertEquals(setOf(2, 3, 4), (books.open(m.id) as WebBook).kept())
             down = true; val w = books.open(m.id) as WebBook; for (i in 2..4) w.pictures(i).forEach { assertTrue(w.picture(it).exists()) }
-            WebBook.trim(app, 0); assertTrue("用户缓存的不清理", w.picture(w.pictures(4)[0]).exists())
+            WebBook.trim(app, 0); assertTrue("用户下载的不清理", w.picture(w.pictures(4)[0]).exists())
             books.delete(m.id); assertFalse(File(app.filesDir, "books/${m.id}").exists()); assertTrue(runCatching { w.picture(w.pictures(4)[0]) }.isFailure); assertFalse(File(app.filesDir, "books/${m.id}").exists())
             // 每一类书源有自己的管理页，互相看不见，也删不到别人的；混在一份文件里导入会自动分开
             val manage = Robolectric.buildActivity(SourcesActivity::class.java, SourcesActivity.intent(app, Kind.COMIC)).setup().get(); main.idle()

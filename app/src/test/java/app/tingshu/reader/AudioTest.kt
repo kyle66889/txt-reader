@@ -127,14 +127,51 @@ class AudioTest {
         assertEquals("\$.data", parse(old("\$.data"))[0].content["content"]); assertEquals("\$[0].a", parse(old("\$[0].a"))[0].content["content"])
         val ch = WebChapter("一", "$base/play/1", false); val asked = ArrayList<List<Any?>>()
         try {
-            Browser.engine = { r, _, js, media, _ -> asked.add(listOf(r.url, js, media?.pattern)); if (media != null) Browser.Page(r.url, "http://h.com/got.mp3?k=1") else Browser.Page(r.url, "<audio id='jp_audio_0' src='http://h.com/a.mp3'></audio>") }
+            Browser.engine = { r, _, js, media, _ -> asked.add(listOf(r.url, js, media?.pattern)); Browser.Page(r.url, if (media != null) "http://h.com/got.mp3?k=1" else "http://h.com/a.mp3") }
             assertEquals("http://h.com/a.mp3", SourceClient(parse(old("\$id.jp_audio_0@src"))[0]).audio(emptyMap(), emptyMap(), ch, null))
             assertEquals("http://h.com/got.mp3?k=1", SourceClient(parse(old("\$\$.mp3@operate:play()"))[0]).audio(emptyMap(), emptyMap(), ch, null))
         } finally { Browser.engine = null }
-        assertEquals(listOf("$base/play/1", null, null), asked[0]); assertEquals("play()", asked[1][1]); assertTrue(Regex(asked[1][2] as String).let { it.containsMatchIn("http://a/1.mp3?x") && !it.containsMatchIn("http://a/1xmp3") })
+        assertEquals(listOf("$base/play/1", Browser.LISTEN, null), asked[0]); assertEquals("play()", asked[1][1]); assertTrue(Regex(asked[1][2] as String).let { it.containsMatchIn("http://a/1.mp3?x") && !it.containsMatchIn("http://a/1xmp3") })
         // 以前当成小说收下的，再导入一次就挪到有声书
         sources.import(parse(old("\$.data"))); assertEquals(Kind.NOVEL, sources.list().single().kind)
         sources.import(parse(old("\$.data", "有声"))); assertEquals(Kind.AUDIO, sources.list().single().kind)
+    }
+
+    /** 恋听这类网站：搜索结果整条就是链接，分集只有数字，音频网址由网页脚本过一会儿才填进播放器 */
+    @Test fun waitsForThePlayerWhenThePageHasNoLink() {
+        val s = parse(JSONObject().put("bookSourceUrl", "http://h.com").put("bookSourceName", "恋?").put("bookSourceGroup", "有声").put("bookSourceType", 0).put("searchUrl", "http://h.com/search/{{key}}")
+            .put("ruleSearch", "{\"bookList\":\"tag.a\",\"bookUrl\":\"tag.a@href\",\"name\":\"tag.h3@text\",\"kind\":\"tag.p.1@text\",\"lastChapter\":\"tag.p.2@text\"}")
+            .put("ruleToc", "{\"chapterList\":\"class.plist@tag.a\",\"chapterName\":\"text\",\"chapterUrl\":\"href\"}").put("ruleContent", "{\"content\":\"tag.source@src\"}"))[0]
+        assertEquals("恋", s.name); val asked = ArrayList<String>(); var got = "http://a.com/1.mp3?k=1"; var json = false
+        val c = SourceClient(s) { r, _, _ -> Response(r.url, 200, emptyMap(), when {
+            "/search/" in r.url -> "<a href='/book/1'><h3>书</h3><p>作者：甲</p><p>播音：乙</p><p>状态：完结</p></a>"
+            r.url.endsWith("/book/1") -> "<div class=plist><a href='/book/1-1'>1</a><a href='/book/1-2'>2 大结局</a></div>"
+            else -> if (json) "{}" else "<html><audio id=player></audio></html>" }) }
+        val b = c.search("书")[0]; assertEquals("http://h.com/book/1", b.bookUrl); assertEquals("状态：完结", Tidy.newest(b.latest)); assertEquals("最新：第9集", Tidy.newest("第9集"))
+        val i = c.info(b); assertEquals(listOf("第1集", "2 大结局"), i.chapters.map { it.title })
+        fun audio(ch: WebChapter = i.chapters[0]) = runCatching { c.audio(emptyMap(), i.vars, ch, null) }
+        try {
+            Browser.engine = { r, _, js, _, _ -> assertEquals(Browser.LISTEN, js); asked.add(r.url); Browser.Page(r.url, got) }
+            val link = audio().getOrThrow(); assertEquals(listOf("http://h.com/book/1-1"), asked)
+            c.stream(link).let { (u, h) -> assertEquals("http://a.com/1.mp3?k=1", u); assertEquals("http://h.com/", h["Referer"]) }
+            got = ""; assertEquals("这一集没有取到音频", audio().exceptionOrNull()?.message)
+            asked.clear(); assertEquals("这是付费内容，请到原网站听", audio(WebChapter("三", "http://h.com/book/1-3", true)).exceptionOrNull()?.message)
+            json = true; audio(); assertEquals("付费的、不是网页的都不用开浏览器", emptyList<String>(), asked)
+        } finally { Browser.engine = null }
+        assertEquals("本章节收费，请登录后购买收听！", Browser.notice("首页\n登录\n本章节收费，请登录后购买收听！\n")); assertEquals(null, Browser.notice("首页\n您好，请登录\n付费专区\n版权所有 听书网\n推荐使用chrome浏览器")); assertEquals("您访问过快！请1小时后用推荐浏览器收听！", Browser.notice("您访问过快！请1小时后用推荐浏览器收听！"))
+    }
+
+    /** 正文规则留空：目录里的网址就是音频，不把整个音频当网页下载 */
+    @Test fun chapterLinkCanBeTheAudioItself() {
+        for (rule in listOf("", "@js:baseUrl")) {
+            val s = parse(source("直接") { put("ruleContent", JSONObject().put("content", rule)) })[0]; assertNull(s.unsupported); log.clear()
+            fun audio(u: String) = runCatching { SourceClient(s).audio(emptyMap(), emptyMap(), WebChapter("一", u, false), null) }
+            assertEquals("$base/file/a.mp3?k=1", audio("$base/file/a.mp3?k=1").getOrThrow()); assertEquals("看网址就知道", 0, log.size)
+            assertEquals("$base/file/12", audio("$base/file/12").getOrThrow()); assertEquals(1, log.size)
+            try { Browser.engine = { r, _, _, _, _ -> Browser.Page(r.url, "http://h.com/x.mp3") }; assertEquals("http://h.com/x.mp3", audio("$base/play/3").getOrThrow()) } finally { Browser.engine = null }
+            assertEquals("这是付费内容，请到原网站听", runCatching { SourceClient(s).audio(emptyMap(), emptyMap(), WebChapter("一", "$base/play/3", true), null) }.exceptionOrNull()?.message)
+        }
+        assertEquals("缺少目录或正文规则", parse(source("小说") { put("bookSourceType", 0).put("ruleContent", JSONObject()) })[0].unsupported)
     }
 
     @Test fun playsOneEpisodeAfterAnother() {
@@ -220,13 +257,31 @@ class AudioTest {
         val r = b.track(1); assertTrue(r.remote); assertEquals("http://ref/", r.headers["Referer"]); assertEquals("sid=abc", r.headers["Cookie"]); assertTrue(r.headers["User-Agent"]!!.startsWith("Mozilla"))
         assertTrue(runCatching { b.download(2, true) { true } }.isFailure); assertTrue(b.track(2).remote)
         fun bad(c: String) = runCatching { SourceClient(parse(source("x"))[0]).download(c, File(app.cacheDir, "t")) { false } }.exceptionOrNull()!!.message
-        assertEquals("下载到的不是音频", bad("$base/login.mp3")); assertEquals("这一集是分段播放的，不能缓存", bad("$base/file/a.m3u8"))
-        // 书架上长按缓存
+        assertEquals("下载到的不是音频", bad("$base/login.mp3")); assertEquals("这一集是分段播放的，不能下载", bad("$base/file/a.m3u8"))
+        // 书架上长按，下载到本地
         Prefs.get(app).shelf = Kind.AUDIO.ordinal
         val a = Robolectric.buildActivity(ShelfActivity::class.java).setup().get(); main.idle(); val g = a.findViewById<GridView>(R.id.grid); assertEquals(1, g.adapter.count); shot(a, "41-shelf-audio")
         g.onItemLongClickListener!!.onItemLongClick(g, g.getChildAt(0), 0, 0); shadowOf(ShadowAlertDialog.getLatestAlertDialog()).clickOnItem(4)
-        settle { org.robolectric.shadows.ShadowToast.getTextOfLatestToast() == "已缓存 20 集" }; down = true; assertFalse((books.open(id) as WebBook).track(19).remote)
-        books.delete(id); assertFalse(File(app.filesDir, "books/$id").exists())
+        fun items() = shadowOf(ShadowAlertDialog.getLatestAlertDialog()).items.map { it.toString() }
+        assertEquals(listOf("这一集（已下载）", "从这一集起的 20 集", "全部 30 集（已下载 1 集）", "删除已下载的（不到 1 MB）"), items())
+        shadowOf(ShadowAlertDialog.getLatestAlertDialog()).clickOnItem(1); assertNull("用流量时先问", Downloads.of(id)); ShadowAlertDialog.getLatestAlertDialog().let { assertEquals("现在用的是手机流量", shadowOf(it).title); it.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick(); main.idle() }; assertEquals(DownloadService::class.java.name, generateSequence { shadowOf(app).nextStartedService }.last().component!!.className)
+        assertEquals((1..19).toList(), Downloads.of(id)!!.chapters)
+        DownloadService.PAUSE = longArrayOf(0, 0, 30); val sv = Robolectric.buildService(DownloadService::class.java).create().startCommand(0, 1); val nm = app.getSystemService(android.app.NotificationManager::class.java)
+        assertTrue(shadowOf(nm).allNotifications.map { it.extras.get("android.title") }.toString() + Downloads.all.size, shadowOf(nm).allNotifications.any { it.extras.getString("android.title") == "正在下载《三体》" })
+        settle { Downloads.of(id) == null }; assertEquals("已下载 19 集", org.robolectric.shadows.ShadowToast.getTextOfLatestToast()); assertTrue(shadowOf(sv.get()).isStoppedBySelf)
+        assertTrue(shadowOf(nm).allNotifications.any { it.extras.getString("android.text") == "已下载 19 集" }); sv.destroy(); assertEquals((0..19).toSet(), (books.open(id) as WebBook).kept())
+        // 播放页：目录里标出来；网站不通时连续失败五次就停，写明原因；停止后下好的还在
+        val p = Robolectric.buildActivity(AudioActivity::class.java, AudioActivity.intent(app, id)).setup().get(); main.idle(); assertEquals("已下载", p.findViewById<TextView>(R.id.btn_download_text).text.toString())
+        p.findViewById<View>(R.id.btn_toc).performClick(); ShadowAlertDialog.getLatestAlertDialog().listView.adapter.let { assertEquals("第1集  已下载", (it.getView(0, null, FrameLayout(p)) as TextView).text.toString()); assertEquals("第21集", (it.getView(20, null, FrameLayout(p)) as TextView).text.toString()) }
+        down = true; p.findViewById<View>(R.id.btn_download).performClick(); shadowOf(ShadowAlertDialog.getLatestAlertDialog()).clickOnItem(2); ShadowAlertDialog.getLatestAlertDialog().let { assertEquals("现在用的是手机流量", shadowOf(it).title); it.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick(); main.idle() }; assertEquals("0/10", p.findViewById<TextView>(R.id.btn_download_text).text.toString()); shot(p, "43-audio-download")
+        val s2 = Robolectric.buildService(DownloadService::class.java).create().startCommand(0, 1); settle { Downloads.of(id) == null }
+        assertEquals("没有下载：网络不通或网站没有响应", org.robolectric.shadows.ShadowToast.getTextOfLatestToast()); s2.destroy()
+        Downloads.start(app, books.list()[0], listOf(25, 26)); Downloads.stop(id); assertNull(Downloads.of(id)); val s3 = Robolectric.buildService(DownloadService::class.java).create().startCommand(0, 1); settle { Downloads.all.isEmpty() }; s3.destroy()
+        // 2.3 以前存在书的文件夹里的，打开时挪到不备份的地方
+        val store = WebBook.store(app, id); val old = File(app.filesDir, "books/$id/audio"); assertFalse(old.exists()); assertTrue(File(store, "audio").renameTo(old)); assertEquals(20, (books.open(id) as WebBook).kept().size); assertFalse(old.exists())
+         assertFalse((books.open(id) as WebBook).track(19).remote)
+        (books.open(id) as WebBook).let { it.dropKept(); assertEquals(0, it.kept().size); assertTrue(it.keptSize() == 0L) }
+        books.delete(id); assertFalse(File(app.filesDir, "books/$id").exists()); assertFalse(store.exists())
     }
 
     @Test fun switchesAudioSource() {

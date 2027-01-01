@@ -23,7 +23,7 @@ import app.tingshu.reader.core.LogFilter
 import app.tingshu.reader.core.TextDecoder
 import app.tingshu.reader.data.*
 import app.tingshu.reader.tts.Listening
-import app.tingshu.reader.web.HttpException
+import app.tingshu.reader.web.Downloads
 import app.tingshu.reader.web.Kind
 import app.tingshu.reader.web.RuleException
 import app.tingshu.reader.web.WebBook
@@ -82,8 +82,9 @@ class ShelfActivity : Activity(), Listening.Listener {
     private val tabs get() = findViewById<LinearLayout>(R.id.tabs)
     private fun open(b: BookMeta) = startActivity(bookIntent(this, b.id, b.kind))
 
-    override fun onStart() { super.onStart(); Listening.add(this); onListeningChanged() }
-    override fun onStop() { Listening.remove(this); super.onStop() }
+    private val downloads = Downloads.Listener { adapter.notifyDataSetChanged() }
+    override fun onStart() { super.onStart(); Listening.add(this); Downloads.add(downloads); adapter.notifyDataSetChanged(); onListeningChanged() }
+    override fun onStop() { Listening.remove(this); Downloads.remove(downloads); super.onStop() }
 
     /** 多选管理时选中的书；null 表示不在多选状态 */
     private var selected: Set<String>? = null
@@ -202,6 +203,7 @@ class ShelfActivity : Activity(), Listening.Listener {
             view.findViewById<CheckBox>(R.id.check).apply { visibility = if (selected != null) View.VISIBLE else View.GONE; isChecked = b.id in selected.orEmpty() }
             val p = store.progress(b.id)
             view.findViewById<TextView>(R.id.info).text = when {
+                Downloads.of(b.id) != null -> "下载中 ${Downloads.of(b.id)!!.label}"
                 Listening.bookId == b.id -> "正在听"
                 p == null -> "未${if (b.kind == Kind.AUDIO) "听" else "读"} · ${b.chapters}${b.kind.unit}"
                 b.kind != Kind.NOVEL -> "${b.kind.verb}到 ${p.chapter + 1}/${b.chapters} ${b.kind.unit}"
@@ -212,10 +214,10 @@ class ShelfActivity : Activity(), Listening.Listener {
     }
 
     private fun bookMenu(b: BookMeta) {
-        val web = if (b.web) arrayOf("更新目录", "缓存后面 ${if (b.kind == Kind.NOVEL) 100 else MEDIA} ${b.kind.unit}") else emptyArray()
+        val web = if (b.web) arrayOf("更新目录", "下载到本地") else emptyArray()
         AlertDialog.Builder(this).setTitle(b.title).setItems(arrayOf("重命名", "删除", "多选") + web) { _, w ->
             if (w == 3) { updateToc(b); return@setItems }
-            if (w == 4) { cache(b); return@setItems }
+            if (w == 4) { (store.open(b.id) as? WebBook)?.let { o -> downloadMenu(o, (store.progress(b.id)?.chapter ?: 0).coerceIn(o.chapters.indices)) } ?: toast("这本书打不开了"); return@setItems }
             if (w == 2) select(setOf(b.id)) else if (w == 0) {
                 val edit = EditText(this).apply { setText(b.title); setSelection(b.title.length); isSingleLine = true }
                 val pad = (20 * resources.displayMetrics.density).toInt()
@@ -242,34 +244,6 @@ class ShelfActivity : Activity(), Listening.Listener {
         }
     }
 
-    /** 睡前先下载好，听的时候就不需要网络 */
-    private fun cache(b: BookMeta) {
-        var stop = false
-        val busy = AlertDialog.Builder(this).setTitle("正在缓存").setMessage("0").setCancelable(false).setNegativeButton("停止") { _, _ -> stop = true }.show()
-        net.execute {
-            val book = store.open(b.id)
-            val from = store.progress(b.id)?.chapter ?: 0
-            val range = if (book == null) IntRange.EMPTY else from until minOf(from + if (b.kind == Kind.NOVEL) 100 else MEDIA, book.chapters.size)
-            var ok = 0; var bad = 0; var row = 0; var why = ""
-            for (i in range) {
-                if (stop || isDestroyed || row >= 5) break // 连续失败说明网站不通，不再继续
-                if (runCatching { when (b.kind) {
-                        Kind.COMIC -> keep(book as WebBook, i) { stop || isDestroyed }
-                        Kind.AUDIO -> (book as WebBook).download(i, true) { stop || isDestroyed }
-                        Kind.NOVEL -> book!!.load(i)
-                    } }.onFailure { e -> (e as? RuleException)?.message?.let { why = it } }.isSuccess) { ok++; row = 0 } else if (!stop) { bad++; row++ }
-                main.post { if (!isDestroyed) busy.setMessage("${i - from + 1}/${range.count()}") }
-            }
-            main.post { if (!isDestroyed) { busy.dismiss(); if (ok == 0 && why.isNotEmpty()) alert("没有缓存", "$why。") else toast("已缓存 $ok ${b.kind.unit}" + if (bad > 0) "，$bad ${b.kind.unit}失败" else "") } }
-        }
-    }
-
-    /** 漫画要把每张图片都存下来。网址过期的重新取一次 */
-    private fun keep(b: WebBook, i: Int, stop: () -> Boolean) {
-        fun all(l: List<String>) = l.forEach { if (stop()) throw InterruptedException(); b.picture(it, true) }
-        try { all(b.pictures(i)) } catch (e: HttpException) { b.forget(i); all(b.pictures(i)) }
-    }
-
     private fun confirmDelete(list: List<BookMeta>) {
         val one = list.singleOrNull()
         val local = list.filter { !it.web && it.kind == Kind.NOVEL }
@@ -278,7 +252,7 @@ class ShelfActivity : Activity(), Listening.Listener {
         val pad = (20 * resources.displayMetrics.density).toInt()
         val box = FrameLayout(this).apply { setPadding(pad, pad / 2, pad, 0); if (unknown < local.size) addView(also) }
         val note = when {
-            unknown == 0 -> (if (list.any { it.web }) "\n\n从网上加入的，已缓存的内容会一起删除。" else "") + if (list.any { !it.web && it.kind == Kind.AUDIO }) "\n\n手机里的音频文件不会删除。" else ""
+            unknown == 0 -> (if (list.any { it.web }) "\n\n从网上加入的，已下载的内容会一起删除。" else "") + if (list.any { !it.web && it.kind == Kind.AUDIO }) "\n\n手机里的音频文件不会删除。" else ""
             one != null -> "\n\n这本书没有记录原文件的位置，原 TXT 会留在手机里。想连原文件一起删，请先重新导入一次。"
             else -> "\n\n其中 $unknown 本没有记录原文件的位置，它们的原 TXT 会留在手机里。想连原文件一起删，请先重新导入一次。"
         }
@@ -290,6 +264,7 @@ class ShelfActivity : Activity(), Listening.Listener {
 
     private fun delete(list: List<BookMeta>, withSource: Boolean) {
         if (list.any { it.id == Listening.bookId }) Listening.stop()
+        list.forEach { Downloads.stop(it.id) }
         val busy = busy("正在删除…")
         io.execute {
             var files = 0
@@ -551,8 +526,6 @@ class ShelfActivity : Activity(), Listening.Listener {
         const val FOLDER = 2
         const val ALL_FILES = 3
         const val AUDIO_FOLDER = 4
-        /** 漫画和有声书一次缓存多少；文件大，不能像小说那样一下一百章 */
-        const val MEDIA = 20
         val io = Executors.newSingleThreadExecutor()!!
         val net = Executors.newSingleThreadExecutor()!!
     }
