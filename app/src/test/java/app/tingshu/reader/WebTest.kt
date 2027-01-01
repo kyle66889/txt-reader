@@ -335,6 +335,8 @@ class WebTest {
         assertEquals("只列出 JSON", listOf("application/json", "text/json", "application/x-json"), shadowOf(a).nextStartedActivityForResult.intent.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)!!.toList())
         assertEquals("新增 2 个小说书源", once()); assertEquals("新增 0 个小说书源\n跳过 2 个重复的", once())
         f.writeText("不是书源"); assertEquals("内容不是书源 JSON", once())
+        f.writeText("""{"version":2,"entry_package":"p","download_url":"http://x/y.jar"}"""); assertEquals("程序包的下载地址不是 https，不安全，没有导入", once())
+        f.writeText("""{"version":2,"entry_package":"p","download_url":"https://x/y.jar","update_msg":"修好了"}"""); once().let { m -> assertTrue(m, "别人写的程序" in m && "https://x/y.jar" in m && "修好了" in m) }
     }
 
     // ---- 整理结果 ----

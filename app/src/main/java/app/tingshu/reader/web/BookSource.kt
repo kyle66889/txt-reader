@@ -28,12 +28,14 @@ class BookSource(val json: JSONObject) {
     val searchUrl: String = json.optString("searchUrl").trim().let { if (it == "null") "" else it }
     val kind: Kind? = Kind.of(json.optInt("bookSourceType")).let { if (it == Kind.NOVEL && sounds()) Kind.AUDIO else it }
     val base: String get() = url.substringBefore("#").trim()
+    /** 不是规则，而是程序包里的一个网站，见 [Plugins] */
+    val plugin: JSONObject? = json.optJSONObject("plugin")
 
     /** 网址相同就是同一个书源 */
     val key: String = normalize(url)
     /** 有人在网址后加 #备注 重复发布同一份规则，按“网站 + 规则”也能认出来 */
     val fingerprint: String = MessageDigest.getInstance("SHA-1")
-        .digest((normalize(base) + searchUrl + listOf("ruleSearch", "ruleToc", "ruleContent").joinToString { k -> rules(k).entries.sortedBy { it.key }.joinToString() }).toByteArray())
+        .digest((normalize(base) + searchUrl + plugin?.optString("id").orEmpty() + listOf("ruleSearch", "ruleToc", "ruleContent").joinToString { k -> rules(k).entries.sortedBy { it.key }.joinToString() }).toByteArray())
         .joinToString("") { "%02x".format(it) }
 
     fun rules(part: String): Map<String, String> {
@@ -76,6 +78,7 @@ class BookSource(val json: JSONObject) {
     val unsupported: String? get() = when {
         kind == null -> "不是小说、漫画或有声书"
         url.isEmpty() || !base.startsWith("http", true) -> "没有网址"
+        plugin != null -> if (plugin.optBoolean("search", true)) null else "不支持搜索"
         searchUrl.isEmpty() || rules("ruleSearch")["bookList"] == null -> "不支持搜索"
         rules("ruleToc")["chapterList"] == null || kind != Kind.AUDIO && rules("ruleContent")["content"] == null -> "缺少目录或正文规则"
         else -> null
@@ -193,7 +196,26 @@ class SourceClient internal constructor(val source: BookSource, private val time
         return Rules.resolve(source.base, u)
     }
 
+    private val site by lazy { Plugins.guard { Plugins.of(source) } }
+
+    private fun ask(key: String, page: Int): List<WebResult> = Plugins.guard { site!!.search(key, page).first.take(60).mapNotNull { b ->
+        val name = Tidy.name(clean(b.title))
+        if (name.isEmpty() || name.length > 60 || b.bookUrl.isBlank()) null
+        else WebResult(name, Tidy.author(clean(b.author)), b.bookUrl, Tidy.intro(clean(b.intro), name), Tidy.latest(clean(b.status)), clean(b.artist).let { if (it.isEmpty()) "" else "演播：" + it.replace(Regex("^(?:演播|播音|主播)[:：]\\s*"), "") }, source, emptyMap(), b.coverUrl.takeIf { it.startsWith("http", true) }.orEmpty())
+    } }
+
+    private fun detail(url: String, name: String, author: String, intro: String): WebInfo = Plugins.guard {
+        val d = site!!.getBookDetailInfo(url, loadEpisodes = true, loadFullPages = true)
+        val list = d.playList.filter { it.url.isNotBlank() }.map { e -> WebChapter(episode(clean(e.title).replace('\n', ' ')), e.url, !e.isFree) }.distinctBy { it.url }
+        if (list.isEmpty()) throw RuleException("没有取到目录")
+        WebInfo(name, author.ifEmpty { Tidy.author(clean(d.author)) }, clean(d.intro.orEmpty()).ifEmpty { intro }, list, emptyMap(), d.coverUrl.takeIf { it.startsWith("http", true) }.orEmpty())
+    }
+
+    /** 只写了数字的集名 */
+    private fun episode(s: String) = if (s.isNotEmpty() && s.all(Char::isDigit)) "第${s}集" else s
+
     fun search(key: String, page: Int = 1): List<WebResult> {
+        if (source.plugin != null) return ask(key, page)
         val vars = HashMap<String, String>()
         val r = load(searchUrl(key, page, vars), mapOf("key" to key, "page" to page))
         val rule = source.rules("ruleSearch")
@@ -226,6 +248,7 @@ class SourceClient internal constructor(val source: BookSource, private val time
     fun info(b: WebResult): WebInfo = info(b.bookUrl, b.name, b.author, b.intro, b.vars)
 
     fun info(bookUrl: String, name: String, author: String, intro: String, known: Map<String, String>): WebInfo {
+        if (source.plugin != null) return detail(bookUrl, name, author, intro)
         val vars = HashMap(known)
         val book = mapOf("name" to name, "author" to author, "bookUrl" to bookUrl, "intro" to intro)
         val r = load(bookUrl)
@@ -260,7 +283,7 @@ class SourceClient internal constructor(val source: BookSource, private val time
             val x = Rules(r.body(), r.url, sc)
             for (item in x.list(listRule)) {
                 val c = x.on(item)
-                val title = clean(c.string(rule["chapterName"])).replace('\n', ' ').let { if (source.kind == Kind.AUDIO && it.isNotEmpty() && it.all(Char::isDigit)) "第${it}集" else it }
+                val title = clean(c.string(rule["chapterName"])).replace('\n', ' ').let { if (source.kind == Kind.AUDIO) episode(it) else it }
                 val url = c.url(rule["chapterUrl"])
                 val volume = yes(c.string(rule["isVolume"]))
                 if (title.isEmpty() || volume || url.isEmpty()) continue // 分卷标题没有正文
@@ -294,6 +317,11 @@ class SourceClient internal constructor(val source: BookSource, private val time
 
     /** 有声书的一集：音频的网址，可能带 ,{选项} */
     fun audio(book: Map<String, Any?>, vars: Map<String, String>, c: WebChapter, next: String?): String {
+        if (source.plugin != null) return Plugins.guard {
+            // 它算不出来时，和别的有声书源一样，用浏览器打开网页等播放器
+            val link = runCatching { Extract.run(site!!, c.url, source.key) }.getOrElse { e -> if (c.vip || e is InterruptedException) throw e; null }
+            link ?: (if (c.vip) null else listen(c.url)) ?: throw RuleException(if (c.vip) "这是付费内容，请到原网站听" else "这一集没有取到音频")
+        }
         val rule = source.content
         if (source.direct) {
             if (Media.isFile(c.url) || sounds(c.url)) return c.url

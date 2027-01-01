@@ -162,6 +162,56 @@ class AudioTest {
     }
 
     /** 正文规则留空：目录里的网址就是音频，不把整个音频当网页下载 */
+    // ---- “我的听书”的程序包 ----
+
+    /** 程序包里的类就在测试代码里；这里照手机上的样子，用单独的加载器，只能看到 Gate 放行的 */
+    private fun pack(): List<BookSource> {
+        System.setProperty("plugin.base", base)
+        Plugins.open = { _, gate -> object : ClassLoader(gate) {
+            // 电脑上的 lambda 要用它，手机的程序格式里没有
+            override fun loadClass(n: String, r: Boolean): Class<*> = if (n.startsWith("java.lang.invoke.")) Class.forName(n) else super.loadClass(n, r)
+            override fun findClass(n: String): Class<*> = AudioTest::class.java.classLoader!!.getResourceAsStream(n.replace('.', '/') + ".class")?.takeIf { n.startsWith("com.github.eprendre.sources_by_test.") }?.readBytes()?.let { defineClass(n, it, 0, it.size) } ?: throw ClassNotFoundException(n)
+        } }
+        return Plugins.install(Plugins.offer("""{"version":1,"entry_package":"sources_by_test","download_url":"$base/p.jar"}""")!!) { "PK\u0003\u0004 假的".toByteArray() }
+    }
+    private fun why(f: () -> Any?) = runCatching(f).exceptionOrNull()?.message
+
+    @Test fun programPackWorksLikeSources() {
+        val all = pack()
+        assertEquals(listOf("好站", "另一站", "越界站", "坏站"), all.map { it.name }); assertTrue(all.all { it.kind == Kind.AUDIO && it.unsupported == null && it.base == base })
+        assertEquals(4, sources.import(all).added); assertEquals("再导入算重复", 4, sources.import(pack()).duplicates)
+        assertEquals(4, sources.searchable(Kind.AUDIO).size); assertEquals(0, sources.searchable(Kind.NOVEL).size)
+        for ((i, s) in all.take(2).withIndex()) {
+            val c = SourceClient(sources.get(s.key)!!); val r = c.search("三体").single()
+            assertEquals(listOf("三体", "刘慈欣", "演播：主播甲", "有声剧", "完结"), listOf(r.name, r.author, r.kind, r.intro, r.latest))
+            val info = c.info(r); assertEquals(30, info.chapters.size); assertEquals("第1集", info.chapters[0].title); assertEquals("收费的标出来", listOf(29), info.chapters.indices.filter { info.chapters[it].vip })
+            val u = c.audio(emptyMap(), emptyMap(), info.chapters[1], null)
+            assertTrue(u, u.startsWith("$base/file/2.mp3?sign=")); assertEquals(if (i == 0) "$base/" else null, c.stream(u).second["Referer"])
+        }
+        // 加进书架，重新打开后照样能下载
+        val (r, info) = SourceClient(all[0]).let { c -> c.search("三体").single().let { it to c.info(it) } }
+        val id = books.addWeb(r, info).id
+        val b = books.open(id) as WebBook; b.keep(0) { false }; assertTrue(0 in b.kept())
+    }
+
+    @Test fun programPackIsKeptInItsPlace() {
+        val (_, _, nosy, broken) = pack()
+        assertEquals("程序包用到了这里没有的功能（File）", why { SourceClient(nosy).search("x") }); assertEquals("程序包用到了这里没有的功能（ActivityThread）", why { SourceClient(nosy).info("$base/book", "", "", "", emptyMap()) })
+        assertEquals("程序包出错：网页改版了", why { SourceClient(broken).search("x") })
+        // 它算不出音频时，换成用浏览器打开网页
+        Browser.engine = { q, _, js, _, _ -> assertEquals(Browser.LISTEN, js); Browser.Page(q.url, "$base/file/7.mp3") }
+        try { assertTrue(SourceClient(broken).audio(emptyMap(), emptyMap(), WebChapter("1", "$base/play/7", false), null).startsWith("$base/file/7.mp3")) } finally { Browser.engine = null }
+        assertEquals("这是付费内容，请到原网站听", why { SourceClient(broken).audio(emptyMap(), emptyMap(), WebChapter("1", "$base/play/7", true), null) })
+        // 内容变了就不运行
+        val f = File(app.filesDir, "plugins").listFiles()!!.single(); f.setWritable(true); f.appendText("改")
+        Plugins.init(app); Plugins::class.java.getDeclaredField("loaded").apply { isAccessible = true }.let { (it.get(Plugins) as MutableMap<*, *>).clear() }
+        assertEquals("程序包被改动过，没有运行，请重新导入", why { SourceClient(broken).search("x") })
+        val o = Plugins.offer("""{"entry_package":"a","download_url":"https://x/y.jar"}""")!!
+        assertEquals("下载到的不是程序包", why { Plugins.install(o) { "<html>".toByteArray() } }); assertEquals("程序包用到了这里没有的功能（SourceEntry）", why { Plugins.install(o) { "PK00其它".toByteArray() } })
+        assertEquals("装不上的不留下", 1, File(app.filesDir, "plugins").listFiles()!!.size)
+        assertNull(Plugins.offer("[]")); assertEquals("程序包的说明写错了", why { Plugins.offer("""{"entry_package":"../a","download_url":"https://x/y.jar"}""") })
+    }
+
     @Test fun chapterLinkCanBeTheAudioItself() {
         for (rule in listOf("", "@js:baseUrl")) {
             val s = parse(source("直接") { put("ruleContent", JSONObject().put("content", rule)) })[0]; assertNull(s.unsupported); log.clear()
@@ -266,9 +316,9 @@ class AudioTest {
         assertEquals(listOf("这一集（已下载）", "从这一集起的 20 集", "全部 30 集（已下载 1 集）", "删除已下载的（不到 1 MB）"), items())
         shadowOf(ShadowAlertDialog.getLatestAlertDialog()).clickOnItem(1); assertNull("用流量时先问", Downloads.of(id)); ShadowAlertDialog.getLatestAlertDialog().let { assertEquals("现在用的是手机流量", shadowOf(it).title); it.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick(); main.idle() }; assertEquals(DownloadService::class.java.name, generateSequence { shadowOf(app).nextStartedService }.last().component!!.className)
         assertEquals((1..19).toList(), Downloads.of(id)!!.chapters)
-        DownloadService.PAUSE = longArrayOf(0, 0, 30); val sv = Robolectric.buildService(DownloadService::class.java).create().startCommand(0, 1); val nm = app.getSystemService(android.app.NotificationManager::class.java)
+        DownloadService.PAUSE = longArrayOf(0, 0, 3_000) /* 先停在第一集后面，看进行中的通知 */; val sv = Robolectric.buildService(DownloadService::class.java).create().startCommand(0, 1); val nm = app.getSystemService(android.app.NotificationManager::class.java)
         assertTrue(shadowOf(nm).allNotifications.map { it.extras.get("android.title") }.toString() + Downloads.all.size, shadowOf(nm).allNotifications.any { it.extras.getString("android.title") == "正在下载《三体》" })
-        settle { Downloads.of(id) == null }; assertEquals("已下载 19 集", org.robolectric.shadows.ShadowToast.getTextOfLatestToast()); assertTrue(shadowOf(sv.get()).isStoppedBySelf)
+        DownloadService.PAUSE = longArrayOf(0, 0, 0); settle { Downloads.of(id) == null }; assertEquals("已下载 19 集", org.robolectric.shadows.ShadowToast.getTextOfLatestToast()); assertTrue(shadowOf(sv.get()).isStoppedBySelf)
         assertTrue(shadowOf(nm).allNotifications.any { it.extras.getString("android.text") == "已下载 19 集" }); sv.destroy(); assertEquals((0..19).toSet(), (books.open(id) as WebBook).kept())
         // 播放页：目录里标出来；网站不通时连续失败五次就停，写明原因；停止后下好的还在
         val p = Robolectric.buildActivity(AudioActivity::class.java, AudioActivity.intent(app, id)).setup().get(); main.idle(); assertEquals("已下载", p.findViewById<TextView>(R.id.btn_download_text).text.toString())

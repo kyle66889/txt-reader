@@ -162,7 +162,7 @@ class SourcesActivity : Activity() {
         val pad = (20 * resources.displayMetrics.density).toInt()
         val box = FrameLayout(this).apply { setPadding(pad, pad / 2, pad, 0); addView(edit) }
         AlertDialog.Builder(this).setTitle("导入书源").setView(box).setNegativeButton("取消", null)
-            .setPositiveButton("导入") { _, _ -> edit.text.toString().trim().takeIf { it.isNotEmpty() }?.let { t -> import { if (t.startsWith("[") || t.startsWith("{")) t else download(t) } } }.show()
+            .setPositiveButton("导入") { _, _ -> edit.text.toString().trim().takeIf { it.isNotEmpty() }?.let { t -> take { if (t.startsWith("[") || t.startsWith("{")) t else download(t) } } }.show()
     }
 
     private fun download(s: String) = Http.fetch(Request.parse(BookSource.link(s)), 30_000).body()
@@ -177,22 +177,33 @@ class SourcesActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         val uri = data?.data ?: return
-        if (result == RESULT_OK) import { contentResolver.openInputStream(uri)!!.use { it.readBytes().toString(Charsets.UTF_8) } }
+        if (result == RESULT_OK) take { contentResolver.openInputStream(uri)!!.use { it.readBytes().toString(Charsets.UTF_8) } }
     }
 
-    private fun import(read: () -> String) {
+    /** 程序包和规则不一样，里面的代码会在手机上运行，要用户明白后再装 */
+    private fun confirm(o: Plugins.Offer) {
+        AlertDialog.Builder(this).setTitle("导入程序包？").setMessage("这是“我的听书”用的源。它不是规则，而是别人写的程序，会在这个应用里运行。\n\n" +
+            "应用限制了它能用的功能，但做不到完全隔开，它仍有可能读到应用里的数据。只导入你信得过的。以后作者更新了，不会自动换，要重新导入。\n\n来自：${o.url}" + (if (o.note.isEmpty()) "" else "\n说明：${o.note.take(200)}"))
+            .setNegativeButton("取消", null).setPositiveButton("导入") { _, _ -> import { Plugins.install(o) { u -> Http.fetch(Request.parse(u).also { it.binary = true }, 30_000).raw ?: ByteArray(0) } } }.show()
+    }
+
+    private fun take(read: () -> String) = import { val t = read(); Plugins.offer(t)?.let { throw Ask(it) }; BookSource.parse(t) { download(it) } }
+    private class Ask(val offer: Plugins.Offer) : Exception()
+
+    private fun import(read: () -> List<BookSource>) {
         val busy = AlertDialog.Builder(this).setMessage("正在导入…").setCancelable(false).show()
         io.execute {
-            val r = runCatching { store.import(BookSource.parse(read()) { download(it) }) }
+            val r = runCatching { store.import(read()) }
             main.post {
                 if (isDestroyed) return@post
                 busy.dismiss()
                 reload()
+                (r.exceptionOrNull() as? Ask)?.let { confirm(it.offer); return@post }
                 r.onSuccess { i ->
                     val lines = listOfNotNull("新增 ${i.kinds[kind] ?: 0} 个${kind.sources}", i.kinds.filterKeys { it != kind }.map { (k, n) -> "$n 个${k.sources}" }.takeIf { it.isNotEmpty() }?.joinToString("、", "另有 ", "，已放到各自的管理页"), if (i.updated > 0) "更新 ${i.updated} 个旧书源的规则" else null, if (i.duplicates > 0) "跳过 ${i.duplicates} 个重复的" else null, if (i.relogin > 0) "有 ${i.relogin} 个书源的规则换了，以前填的账号已经清掉，要重新登录" else null) +
                         i.skipped.map { (why, n) -> "跳过 $n 个：$why" }
                     alert("导入完成", lines.joinToString("\n"))
-                }.onFailure { e -> alert("没有导入", when (e) { is java.net.UnknownHostException -> "网址打不开，请检查网络"; is java.io.IOException -> e.message ?: "读取失败"; else -> "内容不是可用的书源" }) }
+                }.onFailure { e -> alert("没有导入", when (e) { is java.net.UnknownHostException -> "网址打不开，请检查网络"; is java.io.IOException, is RuleException -> e.message ?: "读取失败"; else -> "内容不是可用的书源" }) }
             }
         }
     }

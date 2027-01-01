@@ -50,6 +50,7 @@ object Browser {
         if (app === context.applicationContext) return
         app = context.applicationContext
         SourceData.init(app!!)
+        Plugins.init(app!!)
         trusted.clear(); seeded.clear()
         trusted.addAll(prefs(app!!).getStringSet("hosts", emptySet())!!)
     }

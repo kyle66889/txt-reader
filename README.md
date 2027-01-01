@@ -4,7 +4,7 @@ A minimal Android reader for Chinese TXT novels, built around listening, with th
 
 ## Download
 
-**[Download the APK (v2.4)](https://github.com/kyle66889/txt-reader/raw/main/apk/txt-tingshu-2.4.apk)**
+**[Download the APK (v2.5)](https://github.com/kyle66889/txt-reader/raw/main/apk/txt-tingshu-2.5.apk)**
 
 Requires Android 8.0 or later. Installing over an older version keeps your books and progress. The first time you install it, Android asks you to allow your browser or file manager to install unknown apps.
 
@@ -23,6 +23,7 @@ Requires Android 8.0 or later. Installing over an older version keeps your books
 - **Comics**: import Legado comic sources, search from the **漫画** shelf, and read. Scroll up and down through chapters without a break, or turn pages left to right or right to left. Pinch or double-tap to zoom, use the volume keys to move, dim the screen further than the system allows, and jump by chapter or page. Long strips are decoded in pieces, so they don't fill the memory. Your place is kept to the exact spot in a picture, and you can download the next 20 chapters for offline reading.
 - **Audiobooks**: play a folder of audio files on the phone (MP3, M4A/M4B, AAC, OGG, Opus, FLAC, WAV and more), or import Legado audio sources and search for audiobooks online. Each folder becomes one book, sorted so that episode 2 comes before episode 10; the files stay where they are and are never copied or deleted. Playback continues with the screen off, with the same sleep timer, media card, headset controls and call handling as reading aloud. Speed from 0.75 to 3 times, skip back 15 or forward 30 seconds, and your place is kept to the second. If the connection drops, the app fetches a fresh address and carries on from the same spot. The next episode is fetched ahead.
 - **Download to phone**: for anything added from the web, download one episode, the next 20, or the whole book; novels go 100 chapters at a time or all at once. It continues after you leave the app or turn off the screen, shows progress in a notification, and skips what is already there. The app asks first on mobile data and stops when storage runs low. Downloads stay inside the app and are removed with the book.
+- **我的听书 source packages**: paste the link to a package's JSON file in the audio source manager. Unlike Legado sources, a package is not a set of rules but a program written by someone else, and it runs inside this app. The app asks before it downloads one, accepts only https links, and never updates it behind your back. It hides files, reflection and Android interfaces from the package, which stops careless code but is **not a sandbox**: a malicious package could still read this app's data. Import only packages you trust. Packages that need logins, their own settings or other libraries may not work.
 - **Three shelves**: novels (**小说**), comics (**漫画**) and audiobooks (**有声书**) each have their own shelf and search, with cover pictures where the source has them. A card at the top takes you back to the last one you opened.
 - **Switch source**: while reading a web book, tap **换源** in the top bar to move it to another source. The app checks that your current chapter loads there first, then keeps your place, and carries on reading aloud if it was. If the new source fails, nothing changes. Sources found earlier are remembered with the book, so you can switch back and forth without searching again.
 - **Book source manager**: novels, comics and audiobooks each have their own source list, search and manager, and never appear in each other's. If one file mixes them, importing it sorts them for you. Duplicates are skipped on import. One tap checks every source, lists the ones that are unreachable or too slow and selects them, and you confirm before anything is deleted. If nothing can be reached, the app assumes the phone is offline and marks nothing.
@@ -109,10 +110,11 @@ The book list comes from the [Project Gutenberg catalog](https://www.gutenberg.o
 
 ## Libraries
 
-Web pages are parsed with [jsoup](https://jsoup.org) (MIT). Source scripts run on [Mozilla Rhino](https://github.com/mozilla/rhino) (MPL 2.0). The rule engine is an independent implementation of the Legado source format and contains no Legado code.
+Web pages are parsed with [jsoup](https://jsoup.org) (MIT). Source scripts run on [Mozilla Rhino](https://github.com/mozilla/rhino) (MPL 2.0). The rule engine is an independent implementation of the Legado source format and contains no Legado code. The classes under `com.github.eprendre.tingshu` and `com.github.kittinunf.fuel.json` declare the names that 我的听书 packages expect; their implementation was written for this app.
 
 ## Changelog
 
+- **2.5**: Imports source packages made for the 我的听书 app, after a warning.
 - **2.4**: **Download to phone** for web audiobooks, comics and novels, which continues in the background and with the screen off. Plays audiobook sites that fill in the sound link by script, audio sources whose search results are the links themselves, and audio sources with an empty content rule, where the chapter link is the sound. When a site says why an episode cannot be played, the app shows that message.
 - **2.3**: Novels, comics and audiobooks each have their own source list and manager. Recognises audio sources that a website has labelled as novels, and older audio rules. Fixes comic sources that keep the comic's ID in a field the app does not show, and links that mix `@json:` with text.
 - **2.2**: Adds audiobooks, on a shelf of their own: folders of audio files on the phone, and imported Legado audio sources. They play in the background with the sleep timer, speed control and offline downloads.

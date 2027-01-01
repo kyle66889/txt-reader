@@ -218,7 +218,7 @@ class ComicTest {
             // 每一类书源有自己的管理页，互相看不见，也删不到别人的；混在一份文件里导入会自动分开
             val manage = Robolectric.buildActivity(SourcesActivity::class.java, SourcesActivity.intent(app, Kind.COMIC)).setup().get(); main.idle()
             assertEquals("漫画书源 1", manage.findViewById<TextView>(R.id.title).text.toString()); assertEquals(1, manage.findViewById<ListView>(R.id.list).adapter.count)
-            SourcesActivity::class.java.getDeclaredMethod("import", kotlin.jvm.functions.Function0::class.java).apply { isAccessible = true }.invoke(manage, { org.json.JSONArray(listOf(source("漫画二").put("bookSourceUrl", "http://x/2"), site.source("小说二", id = "/two"), source("有声").put("bookSourceUrl", "http://x/3").put("bookSourceType", 1))).toString() })
+            SourcesActivity::class.java.getDeclaredMethod("take", kotlin.jvm.functions.Function0::class.java).apply { isAccessible = true }.invoke(manage, { org.json.JSONArray(listOf(source("漫画二").put("bookSourceUrl", "http://x/2"), site.source("小说二", id = "/two"), source("有声").put("bookSourceUrl", "http://x/3").put("bookSourceType", 1))).toString() })
             settle { ShadowAlertDialog.getLatestAlertDialog()?.let { shadowOf(it).title } == "导入完成" }
             assertEquals("新增 1 个漫画书源\n另有 1 个小说书源、1 个有声书源，已放到各自的管理页", shadowOf(ShadowAlertDialog.getLatestAlertDialog()).message.toString().lines().let { l -> l[0] + "\n" + l[1].replace("1 个有声书源、1 个小说书源", "1 个小说书源、1 个有声书源") })
             assertEquals("漫画书源 2", manage.findViewById<TextView>(R.id.title).text.toString()); shot(manage, "42-sources-comic")

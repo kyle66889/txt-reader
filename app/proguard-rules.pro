@@ -28,3 +28,8 @@
 -dontwarn org.mozilla.javascript.**
 -dontwarn org.jspecify.annotations.**
 -dontwarn com.google.re2j.**
+# 有声书的程序包按名字使用这些类；它自带的代码是照完整的 Kotlin 标准库和 jsoup 编译的
+-keep class com.github.eprendre.tingshu.** { *; }
+-keep class com.github.kittinunf.fuel.json.** { *; }
+-keep class kotlin.** { *; }
+-keep class org.jsoup.** { public protected *; }
