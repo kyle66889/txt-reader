@@ -36,11 +36,16 @@ object ChapterParser {
         heads = dropContentsList(text, heads)
         if (heads.isEmpty()) return splitBySize(text, 0, text.length) { "第 $it 部分" }
 
+        return split(text, heads.map { it.start to it.title })
+    }
+
+    /** 在给定的标题处分开；每项是标题所在行的位置和标题 */
+    fun split(text: String, heads: List<Pair<Int, String>>): List<Chapter> {
         val out = ArrayList<Chapter>(heads.size + 1)
-        if (hasContent(text, 0, heads[0].start)) addChapter(text, out, Chapter("开头", 0, heads[0].start, false))
+        if (hasContent(text, 0, heads[0].first)) addChapter(text, out, Chapter("开头", 0, heads[0].first, false))
         for (i in heads.indices) {
-            val end = if (i + 1 < heads.size) heads[i + 1].start else text.length
-            addChapter(text, out, Chapter(heads[i].title, heads[i].start, end, true))
+            val end = if (i + 1 < heads.size) heads[i + 1].first else text.length
+            addChapter(text, out, Chapter(heads[i].second, heads[i].first, end, true))
         }
         return out
     }

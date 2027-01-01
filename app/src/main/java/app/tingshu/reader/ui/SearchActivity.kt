@@ -48,6 +48,7 @@ class SearchActivity : Activity() {
         setDarkBars(resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
         findViewById<View>(R.id.back).setOnClickListener { finish() }
         findViewById<View>(R.id.sources).setOnClickListener { startActivity(Intent(this, SourcesActivity::class.java)) }
+        findViewById<View>(R.id.library).setOnClickListener { startActivity(LibraryActivity.intent(this, findViewById<EditText>(R.id.query).text.toString().trim())) }
         findViewById<View>(R.id.go).setOnClickListener { searching?.takeIf { !it.finished }?.stop() ?: search() }
         findViewById<View>(R.id.status).setOnClickListener { unlock() }
         findViewById<EditText>(R.id.query).setOnEditorActionListener { _, id, _ -> if (id == EditorInfo.IME_ACTION_SEARCH) search(); true }

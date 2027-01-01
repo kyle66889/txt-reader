@@ -6,7 +6,7 @@ import android.os.SystemClock
 
 /** 朗读状态，界面和服务共用；只在主线程读写。 */
 object Listening {
-    enum class Error { NO_ENGINE, NO_CHINESE, FAILED, NETWORK }
+    enum class Error { NO_ENGINE, NO_VOICE, FAILED, NETWORK }
 
     var bookId: String? = null
         private set

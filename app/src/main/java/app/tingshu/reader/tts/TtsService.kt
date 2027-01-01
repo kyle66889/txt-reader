@@ -225,7 +225,7 @@ class TtsService : Service() {
         engine.setSpeechRate(prefs.rate)
         engine.setPitch(prefs.pitch)
         engine.setAudioAttributes(ATTRS)
-        if (!selectVoice(engine)) { pause(); Listening.fail(Listening.Error.NO_CHINESE); return }
+        if (!selectVoice(engine)) { pause(); Listening.fail(Listening.Error.NO_VOICE); return }
         queued = sentence
         watch()
         keepAwake()
@@ -236,10 +236,10 @@ class TtsService : Service() {
 
     /** 引擎就绪返回 true；否则开始初始化，完成后自动继续。 */
     private fun ensureTts(): Boolean {
-        if (tts != null && ttsEngine == prefs.engine) return ttsReady
+        if (tts != null && ttsEngine == choice.engine) return ttsReady
         tts?.shutdown()
         ttsReady = false
-        ttsEngine = prefs.engine
+        ttsEngine = choice.engine
         val token = ++ttsToken
         watch()
         // 某些引擎会在构造函数返回之前回调，所以一律转到主线程队列里处理
@@ -260,13 +260,15 @@ class TtsService : Service() {
         return false
     }
 
+    private val choice get() = prefs.voices(book?.meta?.english == true)
+
     private fun selectVoice(t: TextToSpeech): Boolean {
-        if (prefs.voice.isNotEmpty()) {
-            val v = runCatching { t.voices }.getOrNull()?.firstOrNull { it.name == prefs.voice }
+        val choice = choice
+        if (choice.voice.isNotEmpty()) {
+            val v = runCatching { t.voices }.getOrNull()?.firstOrNull { it.name == choice.voice }
             if (v != null && t.setVoice(v) == TextToSpeech.SUCCESS) return true
         }
-        return t.setLanguage(Locale.SIMPLIFIED_CHINESE) >= TextToSpeech.LANG_AVAILABLE ||
-            t.setLanguage(Locale.CHINESE) >= TextToSpeech.LANG_AVAILABLE || prefs.anyLanguage
+        return locales(choice.english).any { t.setLanguage(it) >= TextToSpeech.LANG_AVAILABLE } || choice.anyLanguage
     }
 
     /** 提前排几句，句子之间才不会有明显停顿 */
@@ -464,6 +466,7 @@ class TtsService : Service() {
     }
 
     companion object {
+        fun locales(english: Boolean): List<Locale> = if (english) listOf(Locale.US, Locale.UK, Locale.ENGLISH) else listOf(Locale.SIMPLIFIED_CHINESE, Locale.CHINESE)
         const val PLAY = "play"
         const val TOGGLE = "toggle"
         const val NEXT = "next"

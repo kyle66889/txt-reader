@@ -6,6 +6,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import app.tingshu.reader.core.*
+import app.tingshu.reader.library.Library
 import app.tingshu.reader.web.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -20,15 +21,19 @@ data class BookMeta(val id: String, val title: String, val chars: Int, val chapt
     /** 来自书源的书，正文按章从网上取 */
     val web: Boolean = false, val author: String = "",
     /** 网上的书现在用的是哪个书源的哪个网址；换源后和 id 不同 */
-    val from: String = "")
+    val from: String = "",
+    /** en 英文，hant 繁体中文，zh 其他；旧版本导入的书没有记录，打开时补上 */
+    val lang: String = "") {
+    val english get() = lang == "en"
+}
 
-open class Book(val meta: BookMeta, val chapters: List<Chapter>, private val textFile: File?) {
+open class Book(val meta: BookMeta, val chapters: List<Chapter>, private val textFile: File?, private val convert: Simplified? = null) {
     /** 正文按 UTF-16 存放，字符位置乘 2 就是文件位置，读一章不必载入整本书。 */
     open fun load(index: Int): ChapterText {
         val c = chapters[index]
         val b = ByteArray((c.end - c.start) * 2)
         RandomAccessFile(textFile!!, "r").use { it.seek(c.start * 2L); it.readFully(b) }
-        return ChapterText.format(String(b, Charsets.UTF_16LE), c.hasHeading)
+        return ChapterText.format(String(b, Charsets.UTF_16LE).let { convert?.convert(it) ?: it }, c.hasHeading)
     }
 
     /** 不联网、能马上拿到的正文；null 表示要先用 [load] 下载 */
@@ -62,9 +67,41 @@ class BookStore private constructor(private val context: Context) {
         val list = (0 until a.length()).map { i ->
             a.getJSONArray(i).let { Chapter(it.getString(0), it.getInt(1), it.getInt(2), it.getInt(3) == 1) }
         }
-        val meta = readMeta(dir)
-        if (meta.web) { Browser.init(context); WebBook(meta, list, dir) } else Book(meta, list, File(dir, "text.u16"))
+        var meta = readMeta(dir)
+        if (meta.web) { Browser.init(context); return WebBook(meta, list, dir) }
+        val file = File(dir, "text.u16")
+        if (meta.lang.isEmpty()) meta = meta.copy(lang = language(middle(file))).also { writeMeta(dir, it) }
+        // 逐字转换，字数不变，所以阅读位置在简体和繁体里是同一个
+        val simple = if (meta.lang == "hant" && Prefs.get(context).simplified) Library.simplified(context) else null
+        Book(meta, if (simple == null) list else list.map { it.copy(title = simple.convert(it.title)) }, file, simple)
     }.getOrNull()
+
+    private fun middle(f: File): String = RandomAccessFile(f, "r").use { r ->
+        val n = r.length() / 2
+        val b = ByteArray(minOf(n, SAMPLE.toLong()).toInt() * 2)
+        r.seek((n - b.size / 2) / 2 * 2)
+        r.readFully(b)
+        String(b, Charsets.UTF_16LE)
+    }
+
+    private fun language(t: String): String {
+        if (Language.english(t)) return "en"
+        val simple = Library.simplified(context).convert(t)
+        return if (t.indices.count { t[it] != simple[it] } * 20 > t.count(Language::han)) "hant" else "zh"
+    }
+
+    /** 已经在书架上的古登堡的书 */
+    fun findLibrary(key: String): String? = list().firstOrNull { it.from == key }?.id
+
+    /** 把从古登堡下载的 TXT 整理好，放上书架 */
+    fun addLibrary(key: String, title: String, author: String, bytes: ByteArray): BookMeta {
+        findLibrary(key)?.let { return readMeta(File(root, it)) }
+        if (TextDecoder.looksBinary(bytes)) throw ImportException("下载到的不是文本")
+        val id = hash(bytes)
+        // 同一个文件以前当作普通 TXT 导入过，沿用那一本和它的进度
+        runCatching { readMeta(File(root, id)) }.getOrNull()?.let { old -> return old.copy(from = key, author = old.author.ifEmpty { author }).also { writeMeta(File(root, id), it) } }
+        return save(id, title, author, key, TextDecoder.decode(bytes), bytes.size.toLong())
+    }
 
     /** 导入一本书；内容相同的文件不会重复导入，直接返回已有的书。 */
     fun import(resolver: ContentResolver, uri: Uri): BookMeta {
@@ -81,7 +118,12 @@ class BookStore private constructor(private val context: Context) {
         }
 
         val text = try { TextDecoder.decode(bytes) } catch (e: OutOfMemoryError) { throw ImportException("文件太大，内存不足") }
-        val chapters = ChapterParser.parse(text)
+        return save(id, name, "", "", text, bytes.size.toLong())
+    }
+
+    private fun save(id: String, name: String, author: String, from: String, raw: String, size: Long): BookMeta {
+        val dir = File(root, id)
+        val (text, chapters) = if (Gutenberg.matches(raw)) Gutenberg.prepare(raw) else raw to Gutenberg.chapters(raw)
         if (chapters.isEmpty()) throw ImportException("文件里没有文字")
 
         // 先写临时目录再改名，中途被杀也不会留下半本书
@@ -102,7 +144,8 @@ class BookStore private constructor(private val context: Context) {
         val arr = JSONArray()
         chapters.forEach { arr.put(JSONArray().put(it.title).put(it.start).put(it.end).put(if (it.hasHeading) 1 else 0)) }
         File(tmp, "chapters.json").writeText(arr.toString())
-        val meta = BookMeta(id, name, text.length, chapters.size, System.currentTimeMillis(), bytes.size.toLong())
+        val meta = BookMeta(id, name, text.length, chapters.size, System.currentTimeMillis(), size, author = author, from = from,
+            lang = language(text.substring(maxOf(0, text.length - SAMPLE) / 2).take(SAMPLE)))
         writeMeta(tmp, meta)
         dir.deleteRecursively()
         if (!tmp.renameTo(dir)) throw ImportException("保存失败，请检查存储空间")
@@ -238,11 +281,11 @@ class BookStore private constructor(private val context: Context) {
     }
 
     private fun readMeta(dir: File) = JSONObject(File(dir, "meta.json").readText()).let {
-        BookMeta(dir.name.removeSuffix(TMP), it.getString("title"), it.getInt("chars"), it.getInt("chapters"), it.getLong("added"), it.optLong("bytes"), it.optBoolean("web"), it.optString("author"), it.optString("from"))
+        BookMeta(dir.name.removeSuffix(TMP), it.getString("title"), it.getInt("chars"), it.getInt("chapters"), it.getLong("added"), it.optLong("bytes"), it.optBoolean("web"), it.optString("author"), it.optString("from"), it.optString("lang"))
     }
 
     private fun writeMeta(dir: File, m: BookMeta) = File(dir, "meta.json").writeText(
-        JSONObject().put("title", m.title).put("chars", m.chars).put("chapters", m.chapters).put("added", m.added).put("bytes", m.bytes).put("web", m.web).put("author", m.author).put("from", m.from).toString()
+        JSONObject().put("title", m.title).put("chars", m.chars).put("chapters", m.chapters).put("added", m.added).put("bytes", m.bytes).put("web", m.web).put("author", m.author).put("from", m.from).put("lang", m.lang).toString()
     )
 
     private fun readAll(input: InputStream): ByteArray {
@@ -263,6 +306,7 @@ class BookStore private constructor(private val context: Context) {
             if (!t.renameTo(f)) { f.delete(); t.renameTo(f) }
         }
 
+        private const val SAMPLE = 40_000
         private const val TMP = ".tmp"
         private const val MAX_BYTES = 60 * 1024 * 1024
         @Volatile private var instance: BookStore? = null

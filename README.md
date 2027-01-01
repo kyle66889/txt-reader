@@ -4,7 +4,7 @@ A minimal Android reader for Chinese TXT novels, built around listening, with th
 
 ## Download
 
-**[Download the APK (v1.9.1)](https://github.com/kyle66889/txt-reader/raw/main/apk/txt-tingshu-1.9.1.apk)**
+**[Download the APK (v2.0)](https://github.com/kyle66889/txt-reader/raw/main/apk/txt-tingshu-2.0.apk)**
 
 Requires Android 8.0 or later. Installing over an older version keeps your books and progress. The first time you install it, Android asks you to allow your browser or file manager to install unknown apps.
 
@@ -16,6 +16,9 @@ Requires Android 8.0 or later. Installing over an older version keeps your books
 - **Reading**: turn pages by tapping the sides, swiping, or using the volume keys (cover, slide or no animation). Adjust font size, line spacing and margins, choose from 5 backgrounds plus night mode, and import your own TTF/OTF fonts.
 - **Listening**: reads aloud with any installed Android TTS engine, highlights the current sentence, and turns pages and chapters by itself. It keeps going in the background with the screen off, and works with notification and headset controls. A floating bar on the shelf and in the reader, and the system media card, each have an exit button. Engine, voice, speed and pitch are adjustable.
 - **Offline voices**: four optional packages: 超文 (60 MB), ZipVoice (163 MB, one low male and one female voice), 角色声 (119 MB, five character voices), and Kokoro (365 MB, 100 female and male voices). Download each once in the app, then listen with no network. They need a reasonably fast phone; ZipVoice and Kokoro need the fastest. 角色声 reads abbreviations such as CEO but skips other English words, and a line that is only an interjection such as “嗯。” can be almost silent.
+- **Free classics**: search the [Project Gutenberg](https://www.gutenberg.org) catalog inside the app, with about 440 Chinese and 62,000 English books whose copyright has expired in the US. The catalog is built in, so searching needs no network, and simplified Chinese finds traditional titles. Adding a book downloads it once; after that it works offline like any other TXT. The licence text is removed, hard-wrapped lines are joined into paragraphs, and chapters are detected.
+- **Traditional to simplified**: books in traditional Chinese are shown and read in simplified Chinese. Switch back to the original under **界面** (Style) at any time without losing your place.
+- **English books**: English and Chinese books each have their own engine and voice, and an English book only offers voices that can read English.
 - **Online search**: import book sources in the Legado 3.0 JSON format, search them all at once, and add a result to the shelf. The same book from several sources is shown as one card with title, author, latest chapter and summary. Books whose title and author don't match your search are tucked away at the end. Sources that answer quickly are searched first, and you can stop a search at any time and keep what it found. Chapters are downloaded as you read or listen and stay on the phone, and the next 5 are fetched ahead while listening. You can also download the next 100 before going to bed.
 - **Switch source**: while reading a web book, tap **换源** in the top bar to move it to another source. The app checks that your current chapter loads there first, then keeps your place, and carries on reading aloud if it was. If the new source fails, nothing changes. Sources found earlier are remembered with the book, so you can switch back and forth without searching again.
 - **Book source manager**: duplicates are skipped on import. One tap checks every source, lists the ones that are unreachable or too slow and selects them, and you confirm before anything is deleted. If nothing can be reached, the app assumes the phone is offline and marks nothing.
@@ -29,6 +32,10 @@ The app's interface is in Chinese.
 2. To fall asleep listening, choose a time under **定时关闭** (Sleep timer) and turn the screen off.
 
 To use an offline voice, open the listening panel, tap **引擎** (Engine), choose **离线人声** (Offline voices), and download one. For a package with several voices, then tap **选声音** (Choose voice); tapping a voice in the list selects it and plays it.
+
+To get a free classic, tap the magnifier on the shelf, then **免费名著** (Free classics). Type a title or author, or just scroll; the most downloaded books come first. Tap a book to add it.
+
+For an English book, use the system engine with an English voice, or download the Kokoro offline package, which has three English voices. Other offline packages are not offered because they cannot read English well enough.
 
 To search online, tap the magnifier on the shelf, then **管理书源** (Manage sources) and **导入** (Import). Paste a link or JSON text, or pick a JSON file. With a large collection, run **检测** (Check) once and delete the unreachable sources, because they slow down every search. Long-press a web book on the shelf to update its chapter list or download chapters.
 
@@ -68,12 +75,13 @@ To sign releases with your own key, create `keystore.properties` in the project 
 | `data/` | Bookshelf storage, reading progress, settings |
 | `tts/` | Foreground read-aloud service and its state |
 | `voice/` | Offline voices: download and install, and a standard Android TTS engine built on sherpa-onnx |
+| `library/` | Project Gutenberg catalog search and download |
 | `web/` | Book sources: rule engine, script sandbox, source storage and checking, web books |
 | `ui/` | Bookshelf, reader, search, source manager, login forms, pagination and page turning |
 
 ## Privacy
 
-The app uses the internet to download an offline voice when you ask it to, and to contact the websites of the book sources you imported when you search, check sources, or read and listen to web books. Those websites see your search words and IP address. Many of them use unencrypted HTTP. If you log in to a website inside the app, its cookies are kept on the phone. Only the source you opened the website for can use them, and other imported sources cannot. Scripts in that source can read them, so log in only for sources you trust. What you type into a source's login form is handed to that source's script, which was written by whoever made the source. Use a password you don't use anywhere else. The form's contents are encrypted with a key held by the Android Keystore, other sources cannot read them, and they are erased when you delete the source or import different rules for it. Login data is left out of Android's backup. To log out everywhere, long-press a source in the manager and choose **退出所有网站的登录**. Books and reading progress stay on the phone, apart from Android's own backup if you have it turned on.
+The app uses the internet to download an offline voice when you ask it to, to download a Project Gutenberg book from gutenberg.org when you add one, and to contact the websites of the book sources you imported when you search, check sources, or read and listen to web books. Those websites see your search words and IP address. Many of them use unencrypted HTTP. If you log in to a website inside the app, its cookies are kept on the phone. Only the source you opened the website for can use them, and other imported sources cannot. Scripts in that source can read them, so log in only for sources you trust. What you type into a source's login form is handed to that source's script, which was written by whoever made the source. Use a password you don't use anywhere else. The form's contents are encrypted with a key held by the Android Keystore, other sources cannot read them, and they are erased when you delete the source or import different rules for it. Login data is left out of Android's backup. To log out everywhere, long-press a source in the manager and choose **退出所有网站的登录**. Books and reading progress stay on the phone, apart from Android's own backup if you have it turned on.
 
 Scanning the **Download** folder needs Android's "All files access" permission, because Android 11 and later do not let you pick that folder in the system folder picker. The app asks only when you choose to scan Download. It uses the permission to find TXT files there, and to delete an original file when you ask it to. You can turn the permission off again afterwards, or pick files one by one without it.
 
@@ -87,12 +95,17 @@ Scanning the **Download** folder needs Android's "All files access" permission, 
 
 The voice models are not part of this repository or the APK. The app downloads them from the sherpa-onnx releases.
 
+## Project Gutenberg
+
+The book list comes from the [Project Gutenberg catalog](https://www.gutenberg.org/ebooks/offline_catalogs.html). The app is not affiliated with Project Gutenberg. The books are in the public domain in the US; if you live elsewhere, check the law in your country before downloading. The traditional-to-simplified table comes from [OpenCC](https://github.com/BYVoid/OpenCC) (Apache-2.0).
+
 ## Libraries
 
 Web pages are parsed with [jsoup](https://jsoup.org) (MIT). Source scripts run on [Mozilla Rhino](https://github.com/mozilla/rhino) (MPL 2.0). The rule engine is an independent implementation of the Legado source format and contains no Legado code.
 
 ## Changelog
 
+- **2.0**: Adds free classics from Project Gutenberg, with built-in search for Chinese and English books. Books in traditional Chinese can be shown and read in simplified Chinese. English books get their own voice setting, limited to voices that can read English, and Kokoro gains three English voices. English sentences no longer break after "Mr." or in the middle of a word.
 - **1.9.1**: Fixes a crash with the ZipVoice voices when the speed is above normal. All offline voices are clearer when sped up: they no longer swallow words, and the speed now matches the setting. Lines a voice cannot read, such as rows of symbols, are treated as a pause; several in a row used to stop listening.
 - **1.9**: Adds the ZipVoice and 角色声 offline voice packages, seven voices in all. Removes Matcha and frees the space it used; if it was your only offline voice, the app switches back to the system engine. Tapping a voice plays a sample even while listening is paused.
 - **1.8**: Adds the Kokoro offline voice package, with 100 Chinese voices to choose from and listen to in the app. Checking book sources is faster: each source is tried once for at most 8 seconds, and slow ones are listed with the unreachable ones. The Download folder can be scanned for books. Only JSON files are shown when importing sources. Removes the "end of chapter" sleep timer.

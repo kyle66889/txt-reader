@@ -56,12 +56,14 @@ object SentenceSplitter {
     private const val CLOSERS = "”’」』）)】》〉"
     private const val PAUSES = "，,、：:—"
     private const val MAX = 160
+    private val ABBREVIATIONS = setOf("Mr", "Mrs", "Ms", "Dr", "St", "Prof", "Capt", "Col", "Gen", "Lieut", "Lt", "Sergt", "Rev", "Hon", "Messrs", "Mme", "Mlle", "Mt", "vs")
     private const val MIN_CUT = 40
 
     fun split(t: String): List<Sentence> {
         val out = ArrayList<Sentence>()
         var start = 0
         var pause = -1
+        var space = -1
         var i = 0
         fun cut(end: Int) {
             add(t, start, end, out)
@@ -72,7 +74,7 @@ object SentenceSplitter {
             val c = t[i]
             when {
                 c == '\n' -> { cut(i); start = ++i }
-                c in ENDERS || (c == '.' && (i + 1 >= t.length || isBlank(t[i + 1]))) -> {
+                c in ENDERS || (c == '.' && (i + 1 >= t.length || isBlank(t[i + 1]) || t[i + 1] in CLOSERS || t[i + 1] == '"') && !abbreviation(t, start, i)) -> {
                     i++
                     while (i < t.length && (t[i] in ENDERS || t[i] in CLOSERS)) i++
                     // 英文直引号不分左右：本句里数量为奇数时，它才是收尾的引号
@@ -81,9 +83,12 @@ object SentenceSplitter {
                 }
                 else -> {
                     if (c in PAUSES) pause = i + 1
+                    if (c == ' ') space = i
                     i++
                     if (i - start >= MAX) {
-                        var end = if (pause - start >= MIN_CUT) pause else i
+                        var end = if (pause - start >= MIN_CUT) pause
+                            // 英文不能从单词中间断开
+                            else if (c.code < 128 && c.isLetterOrDigit() && space - start >= MIN_CUT) space else i
                         if (end < t.length && t[end].isLowSurrogate()) end++
                         cut(end)
                         if (i < end) i = end
@@ -93,6 +98,15 @@ object SentenceSplitter {
         }
         cut(t.length)
         return out
+    }
+
+    /** Mr. 和 J. K. 这样的缩写后面不是句子结尾 */
+    private fun abbreviation(t: String, start: Int, dot: Int): Boolean {
+        if (dot + 1 >= t.length || t[dot + 1] != ' ') return false
+        var a = dot
+        while (a > start && t[a - 1].code < 128 && t[a - 1].isLetter()) a--
+        val w = t.substring(a, dot)
+        return w in ABBREVIATIONS || w.length == 1 && w[0] in 'A'..'Z' && w != "I"
     }
 
     private fun add(t: String, from: Int, to: Int, out: MutableList<Sentence>) {

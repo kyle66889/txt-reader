@@ -19,13 +19,19 @@ class VoiceFile(val url: String, val size: Long, val sha256: String) {
 class Speaker(val sid: Int, val name: String, val male: Boolean, val gain: Float)
 
 /** 一个语音包。有 [speakers] 的带很多声音，选中的声音写作“包:编号” */
-class OfflineVoice(val id: String, val name: String, val note: String, val files: List<VoiceFile>, val speakers: List<Speaker> = emptyList()) {
+class OfflineVoice(val id: String, val name: String, val note: String, val files: List<VoiceFile>, val speakers: List<Speaker> = emptyList(),
+    /** 只读英文书的声音 */
+    val english: List<Speaker> = emptyList()) {
     fun id(s: Speaker) = "$id:${s.sid}"
     /** 交给朗读引擎的声音名字 */
-    val ids get() = speakers.map { id(it) }.ifEmpty { listOf(id) }
+    val ids get() = ids(false)
     val defaultId get() = ids.first()
+    fun speakers(english: Boolean) = if (english) this.english else speakers
+    /** 能读这种语言的声音；一个也没有，就是读不了 */
+    fun ids(english: Boolean): List<String> = speakers(english).map { id(it) }.ifEmpty { if (english) emptyList() else listOf(id) }
+    fun english(id: String) = english.any { id(it) == id }
     /** 没选过，或选的已经不在了，就用第一个 */
-    fun speaker(id: String): Speaker? = speakers.firstOrNull { id(it) == id } ?: speakers.firstOrNull()
+    fun speaker(id: String): Speaker? = (speakers + english).firstOrNull { id(it) == id } ?: speakers.firstOrNull()
     val megabytes get() = files.sumOf { it.size } / 1_000_000
 }
 
@@ -55,7 +61,7 @@ class OfflineVoices(context: Context, val all: List<OfflineVoice> = CATALOG) {
 
     fun dir(id: String) = File(root, pack(id))
     fun installed(id: String) = find(id) != null && File(dir(id), READY).exists()
-    fun installed(): List<OfflineVoice> = all.filter { installed(it.id) }
+    fun installed(english: Boolean = false): List<OfflineVoice> = all.filter { installed(it.id) && it.ids(english).isNotEmpty() }
     /** 不再提供的语音包，把占的空间还给手机 */
     private fun dropRetired() {
         Thread { for (n in listOf("matcha", "matcha.tmp", "matcha-icefall-zh-en.tar.bz2.part", "vocos-16khz-univ.onnx.part")) File(root, n).deleteRecursively() }.start()
@@ -187,9 +193,9 @@ class OfflineVoices(context: Context, val all: List<OfflineVoice> = CATALOG) {
                 VoiceFile("$RELEASES/tts-models/sherpa-onnx-vits-zh-ll.tar.bz2", 118810709, "f7393d1bbc59709d5f52ea76cd5bceeec62f6a29f9c1f79ff64b4c15ec841f3a")
             ), listOf(Speaker(0, "一", false, 1.9f), Speaker(1, "二", true, 1.65f), Speaker(2, "三", false, 1.75f), Speaker(3, "四", true, 1.3f), Speaker(4, "五", true, 1.6f))),
             // int8 版只有 147 MB，但在电脑上实测慢 3 倍多，所以用完整版
-            OfflineVoice(KOKORO, "Kokoro", "100 个男女声可选，会读英文，对手机速度要求高", listOf(
+            OfflineVoice(KOKORO, "Kokoro", "100 个男女声可选，能读英文书，对手机速度要求高", listOf(
                 VoiceFile("$RELEASES/tts-models/kokoro-multi-lang-v1_1.tar.bz2", 364828737, "6875844c082121da6e448dcb1e7f22f579042589e48611907a7d4913e88bed62")
-            ), KokoroSpeakers.ALL)
+            ), KokoroSpeakers.ALL, listOf(Speaker(0, "美式女声 1", false, 1.7f), Speaker(1, "美式女声 2", false, 1.15f), Speaker(2, "英式女声", false, 1.7f)))
         )
 
         @Volatile private var instance: OfflineVoices? = null

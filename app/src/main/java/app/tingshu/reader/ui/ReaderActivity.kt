@@ -22,6 +22,7 @@ import android.widget.*
 import app.tingshu.reader.R
 import app.tingshu.reader.data.*
 import app.tingshu.reader.tts.Listening
+import app.tingshu.reader.tts.TtsService
 import app.tingshu.reader.voice.OfflineVoice
 import app.tingshu.reader.voice.OfflineVoices
 import app.tingshu.reader.web.WebBook
@@ -42,6 +43,10 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
 
     /** 页面是否跟着朗读走；用户自己翻开后就不再抢页 */
     private var follow = true
+    /** 这本书用的引擎和声音：中文书和英文书分开选 */
+    private val choice by lazy { prefs.voices(book.meta.english) }
+    private val en get() = choice.english
+    private val lang get() = if (en) "英文" else "中文"
     private val listening get() = Listening.bookId == book.meta.id
 
     override fun onCreate(state: Bundle?) {
@@ -73,10 +78,10 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
         show(Overlay.NONE)
         keepScreenOn(true)
         offline.onFinish = { v, error -> offlineReady(v.id, v.name, error) }
-        if (prefs.engine == packageName && offline.installed().isEmpty()) {
-            // 唯一装着的语音包在新版里去掉了
-            prefs.engine = ""; loadEngine(); Listening.settingsChanged()
-            toast("原来的离线人声已经去掉，先改用系统语音")
+        if (choice.engine == packageName && offline.installed(en).isEmpty()) {
+            // 唯一装着的语音包删掉了，或者在新版里去掉了
+            choice.engine = ""; loadEngine(); Listening.settingsChanged()
+            toast("原来的离线人声已经不在了，先改用系统语音")
         }
         Listening.add(this)
         onListeningChanged()
@@ -161,13 +166,13 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
 
     override fun onListeningError(e: Listening.Error) {
         if (isFinishing || isDestroyed) return
-        if (e == Listening.Error.NO_CHINESE && prefs.engine == packageName) { offlineVoices(); return } // 声音已被删除
+        if (e == Listening.Error.NO_VOICE && choice.engine == packageName) { offlineVoices(); return } // 声音已被删除
         val b = AlertDialog.Builder(this).setNegativeButton("取消", null).setPositiveButton("去设置") { _, _ -> openTtsSettings() }
         when (e) {
             Listening.Error.NO_ENGINE -> b.setTitle("语音引擎无法启动").setMessage("手机上没有可用的“文字转语音”引擎。请在系统设置里启用一个，或安装 Google 文字转语音等引擎。也可以下载本应用的离线人声。")
                 .setNeutralButton(OFFLINE) { _, _ -> offlineVoices() }
-            Listening.Error.NO_CHINESE -> b.setTitle("当前引擎没有中文语音").setMessage("请在系统的“文字转语音”设置里下载中文语音包，或换一个引擎。")
-                .setNeutralButton("仍然朗读") { _, _ -> prefs.anyLanguage = true; Listening.toggle() }
+            Listening.Error.NO_VOICE -> b.setTitle("当前引擎没有${lang}语音").setMessage("这是一本${lang}书。请在系统的“文字转语音”设置里下载${lang}语音包，或换一个引擎。" + if (en) "也可以下载离线人声里的 Kokoro。" else "")
+                .setNeutralButton("仍然朗读") { _, _ -> choice.anyLanguage = true; Listening.toggle() }
             Listening.Error.NETWORK -> b.setTitle("没有取到下一章").setMessage("网络不通，或者这个网站暂时打不开。听书已经停止，进度已保存。网络正常的话，可以在上方菜单里换源。").setNegativeButton(null, null).setPositiveButton("知道了", null)
             Listening.Error.FAILED -> b.setTitle("朗读中断了").setMessage("语音引擎连续出错。如果用的是在线声音，请检查网络；也可以换一个声音或引擎再试。")
         }
@@ -307,6 +312,10 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
         choices(R.id.anims, listOf("覆盖" to Prefs.ANIM_COVER, "平移" to Prefs.ANIM_SLIDE, "无" to Prefs.ANIM_NONE).map { (n, v) ->
             Choice(n, prefs.pageAnim == v) { prefs.pageAnim = v; buildStyleChoices() }
         })
+        findViewById<View>(R.id.script_row).visibility = if (book.meta.lang == "hant") View.VISIBLE else View.GONE
+        choices(R.id.scripts, listOf("简体" to true, "繁体原文" to false).map { (n, v) ->
+            Choice(n, prefs.simplified == v) { if (prefs.simplified != v) { prefs.simplified = v; if (listening) switched(Listening.chapter, Listening.word) else switched(reader.chapter, reader.offset) } }
+        })
         findViewById<LinearLayout>(R.id.themes).apply {
             removeAllViews()
             Prefs.THEMES.forEachIndexed { i, t ->
@@ -430,39 +439,53 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
     private var probeReady = false
 
     private fun loadEngine() {
-        if (probe != null && probeEngine == prefs.engine) { labelEngine(); return }
+        if (probe != null && probeEngine == choice.engine) { labelEngine(); return }
         probe?.shutdown()
-        probeEngine = prefs.engine
+        probeEngine = choice.engine
         probeReady = false
-        val want = prefs.engine
+        val want = choice.engine
         probe = TextToSpeech(this, { s ->
-            main.post { if (want == probeEngine && !isDestroyed) { probeReady = s == TextToSpeech.SUCCESS; labelEngine() } }
+            main.post { if (want == probeEngine && !isDestroyed) { probeReady = s == TextToSpeech.SUCCESS; labelEngine(); checkEnglish() } }
         }, want.ifEmpty { null })
         labelEngine()
     }
 
+    /** 刚才换引擎之前用的；英文书要等新引擎确认能读英文才算换成 */
+    private var before: Pair<String, String>? = null
+
+    private fun checkEnglish() {
+        val (engine, voice) = before ?: return
+        before = null
+        if (!en) return
+        val name = findViewById<TextView>(R.id.engine).text
+        if (probeReady && TtsService.locales(true).any { (probe?.isLanguageAvailable(it) ?: -1) >= TextToSpeech.LANG_AVAILABLE }) { Listening.settingsChanged(); return }
+        choice.engine = engine; choice.voice = voice
+        loadEngine()
+        AlertDialog.Builder(this).setTitle("“$name”读不了英文").setMessage("它没有英文语音，或者还没下载。这是一本英文书，所以没有换。").setPositiveButton("知道了", null).show()
+    }
+
     private fun labelEngine() {
         val engines = runCatching { probe?.engines }.getOrNull().orEmpty()
-        findViewById<TextView>(R.id.engine).text = if (prefs.engine == packageName) OFFLINE else if (prefs.engine.isEmpty()) "跟随系统" + (engines.firstOrNull { it.name == probe?.defaultEngine }?.let { "（${it.label}）" } ?: "")
-        else engines.firstOrNull { it.name == prefs.engine }?.label ?: prefs.engine
-        findViewById<TextView>(R.id.voice).text = if (prefs.engine == packageName) (if (offline.installed(prefs.voice)) offline.label(prefs.voice) else offline.installed().firstOrNull()?.let { offline.label(it.id) }) ?: "点这里下载声音"
-        else if (prefs.voice.isEmpty()) "默认中文" else voices().firstOrNull { it.second == prefs.voice }?.first ?: "默认中文"
+        findViewById<TextView>(R.id.engine).text = if (choice.engine == packageName) OFFLINE else if (choice.engine.isEmpty()) "跟随系统" + (engines.firstOrNull { it.name == probe?.defaultEngine }?.let { "（${it.label}）" } ?: "")
+        else engines.firstOrNull { it.name == choice.engine }?.label ?: choice.engine
+        findViewById<TextView>(R.id.voice).text = if (choice.engine == packageName) (if (choice.voice.isNotEmpty() && offline.installed(choice.voice)) offline.label(choice.voice) else offline.installed(en).firstOrNull()?.let { offline.label(it.ids(en).first()) }) ?: "点这里下载声音"
+        else if (choice.voice.isEmpty()) "默认$lang" else voices().firstOrNull { it.second == choice.voice }?.first ?: "默认$lang"
     }
 
     private fun chooseEngine() {
         val engines = runCatching { probe?.engines }.getOrNull().orEmpty().filter { it.name != packageName }
         val names = listOf("", packageName) + engines.map { it.name }
-        AlertDialog.Builder(this).setTitle("语音引擎").setSingleChoiceItems((listOf("跟随系统", "$OFFLINE（${offline.all.joinToString("、") { it.name }}）") + engines.map { it.label }).toTypedArray(), names.indexOf(prefs.engine)) { d, i ->
+        AlertDialog.Builder(this).setTitle("语音引擎").setSingleChoiceItems((listOf("跟随系统", "$OFFLINE（${packs.joinToString("、") { it.name }}）") + engines.map { it.label }).toTypedArray(), names.indexOf(choice.engine)) { d, i ->
             d.dismiss()
-            if (names[i] == packageName && offline.installed().isEmpty()) offlineVoices()
-            else if (names[i] != prefs.engine) { prefs.engine = names[i]; loadEngine(); Listening.settingsChanged() }
+            if (names[i] == packageName && offline.installed(en).isEmpty()) offlineVoices()
+            else if (names[i] != choice.engine) { before = choice.engine to choice.voice; choice.engine = names[i]; loadEngine(); if (!en) Listening.settingsChanged() }
         }.setNegativeButton("取消", null).show()
     }
 
     private fun voices(): List<Pair<String, String>> {
         if (!probeReady) return emptyList()
         val zh = runCatching { probe?.voices }.getOrNull().orEmpty()
-            .filter { it.locale.language in listOf("zh", "cmn", "yue", "zho", "chi") && "notInstalled" !in it.features.orEmpty() }
+            .filter { it.locale.language in (if (en) listOf("en", "eng") else listOf("zh", "cmn", "yue", "zho", "chi")) && "notInstalled" !in it.features.orEmpty() }
             .sortedWith(compareBy({ it.isNetworkConnectionRequired }, { it.locale.toString() }, { it.name }))
         val count = HashMap<String, Int>()
         return zh.map { v ->
@@ -476,22 +499,25 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
     // ---- 离线人声 ----
 
     private val offline by lazy { OfflineVoices.get(this) }
+    /** 读得了这本书的语音包 */
+    private val packs get() = offline.all.filter { it.ids(en).isNotEmpty() }
 
     private fun offlineReady(id: String, name: String, error: String?) {
         if (error != null) AlertDialog.Builder(this).setTitle("“$name”没有下载完").setMessage(error).setPositiveButton("知道了", null).show()
         else {
             useOffline(id); labelEngine(); offline.onChange?.invoke()
-            toast(if (offline.find(id)?.speakers.isNullOrEmpty()) "“$name”可以用了" else "“$name”可以用了，点“选声音”挑一个喜欢的")
+            toast(if (offline.find(id)?.speakers(en).isNullOrEmpty()) "“$name”可以用了" else "“$name”可以用了，点“选声音”挑一个喜欢的")
         }
     }
 
     /** 只给出语音包时，用上次在这个包里选的声音 */
     private fun useOffline(pack: String) {
         val v = offline.find(pack) ?: return
-        val id = if (pack in v.ids) pack else prefs.speaker(v.id).takeIf { it in v.ids } ?: v.defaultId
-        if (v.speakers.isNotEmpty()) prefs.setSpeaker(v.id, id)
-        if (prefs.engine == packageName && prefs.voice == id) return
-        prefs.engine = packageName; prefs.voice = id
+        val ids = v.ids(en)
+        val id = if (pack in ids) pack else choice.speaker(v.id).takeIf { it in ids } ?: ids.firstOrNull() ?: return
+        if (v.speakers(en).isNotEmpty()) choice.setSpeaker(v.id, id)
+        if (choice.engine == packageName && choice.voice == id) return
+        choice.engine = packageName; choice.voice = id
         loadEngine(); Listening.settingsChanged()
     }
 
@@ -501,18 +527,19 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad / 2, pad, 0) }
         fun fill() {
             box.removeAllViews()
-            for (v in offline.all) {
+            for (v in packs) {
                 val job = offline.job
                 val mine = job?.voice === v
                 val on = offline.installed(v.id)
-                val using = on && prefs.engine == packageName && (offline.find(prefs.voice) === v || !offline.installed(prefs.voice) && offline.installed().first() === v)
+                val using = on && choice.engine == packageName && (offline.find(choice.voice) === v || !offline.installed(choice.voice) && offline.installed(en).first() === v)
                 val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, pad / 2, 0, pad / 2) }
                 row.addView(TextView(this).apply {
                     textSize = 16f
                     text = v.name + "\n" + when {
                         mine && job!!.unpacking -> "正在安装…"
                         mine -> "正在下载 ${job!!.percent}%"
-                        using && v.speakers.isNotEmpty() -> "正在用：${v.speaker(prefs.voice)!!.name}"
+                        using && v.speakers(en).isNotEmpty() -> "正在用：${speaker(v).name}"
+                        en -> "${v.english.size} 个英语声音，对手机速度要求高"
                         else -> v.note
                     }
                 }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -527,17 +554,17 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
                         button("删除") {
                             AlertDialog.Builder(this).setTitle("删除“${v.name}”？").setMessage("再次使用需要重新下载。").setNegativeButton("取消", null).setPositiveButton("删除") { _, _ ->
                                 offline.delete(v.id)
-                                if (using) offline.installed().firstOrNull()?.let { useOffline(it.id) } ?: run { prefs.engine = ""; loadEngine(); Listening.settingsChanged() }
+                                if (using) offline.installed(en).firstOrNull()?.let { useOffline(it.id) } ?: run { choice.engine = ""; loadEngine(); Listening.settingsChanged() }
                                 labelEngine(); fill()
                             }.show()
                         }
-                        if (using && v.speakers.isNotEmpty()) button("选声音") { chooseSpeaker(v) }
+                        if (using && v.speakers(en).isNotEmpty()) button("选声音") { chooseSpeaker(v) }
                         else button(if (using) "使用中" else "使用", !using) { useOffline(v.id); labelEngine(); fill() }
                     }
                 }
                 box.addView(row)
             }
-            box.addView(TextView(this).apply { textSize = 13f; setPadding(0, pad / 2, 0, 0); text = "下载一次后不需要网络，熄屏也能用。下载时请不要关闭应用。" })
+            box.addView(TextView(this).apply { textSize = 13f; setPadding(0, pad / 2, 0, 0); text = (if (en) "这里只列出能读英文书的声音。" else "") + "下载一次后不需要网络，熄屏也能用。下载时请不要关闭应用。" })
         }
         fill()
         offline.onChange = { fill() }
@@ -548,13 +575,16 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
     }
 
     /** 一个包里的全部声音：点哪个就用哪个，并马上听到 */
-    private fun chooseSpeaker(v: OfflineVoice, male: Boolean = v.speaker(prefs.voice)!!.male) {
+    private fun speaker(v: OfflineVoice) = v.speaker(choice.voice.ifEmpty { v.ids(en).first() })!!
+
+    private fun chooseSpeaker(v: OfflineVoice, male: Boolean = speaker(v).male) {
         // 声音很多时，男声和女声分两页
-        val paged = v.speakers.size > 20
-        val list = if (paged) v.speakers.filter { it.male == male } else v.speakers
-        AlertDialog.Builder(this).setTitle("${v.name} 的声音").setSingleChoiceItems(list.map { it.name }.toTypedArray(), list.indexOf(v.speaker(prefs.voice))) { _, i ->
+        val all = v.speakers(en)
+        val paged = all.size > 20
+        val list = if (paged) all.filter { it.male == male } else all
+        AlertDialog.Builder(this).setTitle("${v.name} 的声音").setSingleChoiceItems(list.map { it.name }.toTypedArray(), list.indexOf(speaker(v))) { _, i ->
             useOffline(v.id(list[i])); labelEngine()
-            if (!Listening.playing) sample(prefs.voice) // 正在读书时，会直接用新声音重读这一句
+            if (!Listening.playing) sample(choice.voice) // 正在读书时，会直接用新声音重读这一句
         }.setPositiveButton("完成", null).apply { if (paged) setNeutralButton(if (male) "看女声" else "看男声") { _, _ -> chooseSpeaker(v, !male) } }
             .setOnDismissListener { runCatching { probe?.stop() }; offline.onChange?.invoke() }.show()
     }
@@ -564,16 +594,16 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
         val voice = runCatching { t.voices }.getOrNull()?.firstOrNull { it.name == id } ?: return
         t.voice = voice
         t.setSpeechRate(prefs.rate); t.setPitch(prefs.pitch)
-        t.speak(SAMPLE, TextToSpeech.QUEUE_FLUSH, null, "sample")
+        t.speak(if (en) SAMPLE_EN else SAMPLE, TextToSpeech.QUEUE_FLUSH, null, "sample")
     }
 
     private fun chooseVoice() {
-        if (prefs.engine == packageName) { offlineVoices(); return }
+        if (choice.engine == packageName) { offlineVoices(); return }
         val v = voices()
-        if (v.isEmpty()) { toast(if (probeReady) "这个引擎没有列出中文声音，将使用它的默认声音" else "语音引擎还没准备好"); return }
+        if (v.isEmpty()) { toast(if (probeReady) "这个引擎没有列出${lang}声音，将使用它的默认声音" else "语音引擎还没准备好"); return }
         val names = listOf("") + v.map { it.second }
-        AlertDialog.Builder(this).setTitle("声音").setSingleChoiceItems((listOf("默认中文") + v.map { it.first }).toTypedArray(), names.indexOf(prefs.voice)) { _, i ->
-            prefs.voice = names[i]; labelEngine(); Listening.settingsChanged() // 不关闭，方便边听边选
+        AlertDialog.Builder(this).setTitle("声音").setSingleChoiceItems((listOf("默认$lang") + v.map { it.first }).toTypedArray(), names.indexOf(choice.voice)) { _, i ->
+            choice.voice = names[i]; labelEngine(); Listening.settingsChanged() // 不关闭，方便边听边选
         }.setPositiveButton("完成", null).show()
     }
 
@@ -655,6 +685,7 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
         private const val FONT = 1
         private const val OFFLINE = "离线人声"
         private const val SAMPLE = "雨下了一整夜，街上的灯一盏一盏灭了。她轻声问道，你怎么还在这里？"
+        private const val SAMPLE_EN = "It had rained all night, and one by one the street lamps were going out. “Why are you still here?” she asked softly."
         private val PRESETS = listOf(15, 30, 60, 90)
         fun intent(c: Context, id: String): Intent = Intent(c, ReaderActivity::class.java).putExtra("book", id)
     }

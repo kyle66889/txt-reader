@@ -1,0 +1,12 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical">
+    <LinearLayout android:id="@+id/toolbar" android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical">
+        <ImageButton android:id="@+id/back" android:layout_width="52dp" android:layout_height="60dp" android:background="?android:selectableItemBackgroundBorderless" android:contentDescription="返回" android:src="@drawable/ic_back" android:tint="@color/ink" />
+        <EditText android:id="@+id/query" android:layout_width="0dp" android:layout_height="44dp" android:layout_marginEnd="18dp" android:layout_weight="1" android:background="@drawable/btn_secondary" android:hint="书名或作者" android:imeOptions="actionSearch" android:inputType="text" android:paddingStart="16dp" android:paddingEnd="16dp" android:textColor="@color/ink" android:textColorHint="@color/dim" android:textSize="16sp" />
+    </LinearLayout>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="44dp" android:gravity="center_vertical" android:paddingStart="18dp" android:paddingEnd="8dp">
+        <TextView android:id="@+id/tab_zh" android:layout_width="0dp" android:layout_height="36dp" android:layout_weight="1" android:layout_marginEnd="10dp" android:gravity="center" android:textSize="14sp" />
+        <TextView android:id="@+id/tab_en" android:layout_width="0dp" android:layout_height="36dp" android:layout_weight="1" android:layout_marginEnd="10dp" android:gravity="center" android:textSize="14sp" />
+    </LinearLayout>
+    <TextView android:id="@+id/status" android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingStart="20dp" android:paddingTop="4dp" android:paddingEnd="20dp" android:paddingBottom="6dp" android:textColor="@color/dim" android:textSize="13sp" />
+    <ListView android:id="@+id/results" android:layout_width="match_parent" android:layout_height="match_parent" android:clipToPadding="false" android:divider="@null" />
+</LinearLayout>

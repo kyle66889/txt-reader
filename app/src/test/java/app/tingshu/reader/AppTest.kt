@@ -109,11 +109,11 @@ class AppTest {
 
         // 还没下载：选“离线人声”只打开下载界面，不切换引擎
         openVoices()
-        assertEquals(listOf("下载 60 MB", "下载 163 MB", "下载 118 MB", "下载 364 MB", "完成"), buttons().map { it.text.toString() }); assertEquals("", Prefs.get(app).engine)
+        assertEquals(listOf("下载 60 MB", "下载 163 MB", "下载 118 MB", "下载 364 MB", "完成"), buttons().map { it.text.toString() }); assertEquals("", Prefs.get(app).zh.engine)
         press("完成")
 
         for (id in listOf("chaowen", "zipvoice")) File(offline.dir(id), ".ready").apply { parentFile!!.mkdirs() }.createNewFile()
-        openVoices(); assertEquals(app.packageName, Prefs.get(app).engine)
+        openVoices(); assertEquals(app.packageName, Prefs.get(app).zh.engine)
         assertEquals("超文", a.findViewById<TextView>(R.id.voice).text); assertEquals("离线人声", a.findViewById<TextView>(R.id.engine).text)
         a.findViewById<View>(R.id.voice).performClick(); main.idle()
         assertEquals(listOf("删除", "使用中", "删除", "使用", "下载 118 MB", "下载 364 MB", "完成"), buttons().map { it.text.toString() })
@@ -122,19 +122,19 @@ class AppTest {
             val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888); v.draw(Canvas(b))
             File(p, "16-voices.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
         }
-        press("使用"); assertEquals("zipvoice:0", Prefs.get(app).voice); assertEquals("ZipVoice 低沉男声", a.findViewById<TextView>(R.id.voice).text)
+        press("使用"); assertEquals("zipvoice:0", Prefs.get(app).zh.voice); assertEquals("ZipVoice 低沉男声", a.findViewById<TextView>(R.id.voice).text)
 
         // 删掉正在用的声音：换成剩下的那个；全部删掉就回到系统引擎
         buttons().filter { it.text == "删除" }[1].performClick(); main.idle(); dialog().getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick(); main.idle()
-        assertFalse(offline.installed("zipvoice")); assertEquals("chaowen", Prefs.get(app).voice)
+        assertFalse(offline.installed("zipvoice")); assertEquals("chaowen", Prefs.get(app).zh.voice)
         a.findViewById<View>(R.id.voice).performClick(); main.idle(); press("删除"); dialog().getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick(); main.idle()
-        assertEquals("", Prefs.get(app).engine)
+        assertEquals("", Prefs.get(app).zh.engine)
     }
 
     @Test fun fewSpeakersShowOnOnePage() {
         val offline = OfflineVoices.get(app)
         File(offline.dir("roles"), ".ready").apply { parentFile!!.mkdirs() }.createNewFile()
-        val p = Prefs.get(app); p.engine = app.packageName
+        val p = Prefs.get(app); p.zh.engine = app.packageName
         val a = reader(import().id)
         fun dialog() = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()
         fun find(v: View, label: String): View? = if (v is Button && v.isShown && v.text.toString() == label) v else if (v is ViewGroup) (0 until v.childCount).firstNotNullOfOrNull { find(v.getChildAt(it), label) } else null
@@ -143,7 +143,7 @@ class AppTest {
         assertEquals(listOf("一", "二", "三", "四", "五"), shadowOf(dialog()).items.map { it.toString() })
         assertNull(find(dialog().window!!.decorView, "看女声")); assertNull(find(dialog().window!!.decorView, "看男声"))
         shadowOf(dialog()).clickOnItem(4); main.idle()
-        assertEquals("roles:4", p.voice); assertEquals("角色声 五", a.findViewById<TextView>(R.id.voice).text)
+        assertEquals("roles:4", p.zh.voice); assertEquals("角色声 五", a.findViewById<TextView>(R.id.voice).text)
         offline.delete("roles")
     }
 
@@ -151,7 +151,7 @@ class AppTest {
         val offline = OfflineVoices.get(app)
         File(offline.dir("roles"), ".ready").apply { parentFile!!.mkdirs() }.createNewFile()
         for (id in offline.find("roles")!!.ids) ShadowTextToSpeech.addVoice(android.speech.tts.Voice(id, java.util.Locale.SIMPLIFIED_CHINESE, 400, 300, false, emptySet()))
-        val p = Prefs.get(app); p.engine = app.packageName; p.voice = "roles:0"
+        val p = Prefs.get(app); p.zh.engine = app.packageName; p.zh.voice = "roles:0"
         val a = reader(import().id)
         a.touch(0.9f); a.touch(0.5f); a.tap(R.id.btn_listen)
         val probe = ShadowTextToSpeech.getLastTextToSpeechInstance().also { shadowOf(it).onInitListener.onInit(TextToSpeech.SUCCESS); main.idle() }
@@ -171,20 +171,20 @@ class AppTest {
 
     @Test fun retiredVoiceFallsBackAndFreesSpace() {
         val dir = File(app.noBackupFilesDir, "voices/matcha").apply { mkdirs() }; File(dir, ".ready").createNewFile(); File(dir, "m.onnx").writeBytes(ByteArray(99))
-        val p = Prefs.get(app); p.engine = app.packageName; p.voice = "matcha"
+        val p = Prefs.get(app); p.zh.engine = app.packageName; p.zh.voice = "matcha"
         OfflineVoices::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, null)
         assertFalse(OfflineVoices.get(app).installed("matcha"))
         for (i in 1..100) if (dir.exists()) Thread.sleep(20)
         assertFalse(dir.exists())
         val a = reader(import().id)
-        assertEquals("", p.engine); assertEquals("", p.voice); assertTrue(a.findViewById<TextView>(R.id.engine).text.startsWith("跟随系统"))
-        assertEquals("原来的离线人声已经去掉，先改用系统语音", org.robolectric.shadows.ShadowToast.getTextOfLatestToast())
+        assertEquals("", p.zh.engine); assertEquals("", p.zh.voice); assertTrue(a.findViewById<TextView>(R.id.engine).text.startsWith("跟随系统"))
+        assertEquals("原来的离线人声已经不在了，先改用系统语音", org.robolectric.shadows.ShadowToast.getTextOfLatestToast())
     }
 
     @Test fun choosesSpeakerInsideAPack() {
         val offline = OfflineVoices.get(app)
         for (id in listOf("chaowen", "kokoro")) File(offline.dir(id), ".ready").apply { parentFile!!.mkdirs() }.createNewFile()
-        val p = Prefs.get(app); p.engine = app.packageName; p.voice = "chaowen"
+        val p = Prefs.get(app); p.zh.engine = app.packageName; p.zh.voice = "chaowen"
         val a = reader(import().id)
         fun dialog() = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()
         fun press(d: android.app.AlertDialog, label: String) {
@@ -193,17 +193,17 @@ class AppTest {
         }
         a.findViewById<View>(R.id.voice).performClick(); main.idle()
         val packs = dialog(); val k = offline.find("kokoro")!!
-        press(packs, "使用"); assertEquals(k.defaultId, p.voice)
+        press(packs, "使用"); assertEquals(k.defaultId, p.zh.voice)
         press(packs, "选声音"); shadowOf(dialog()).clickOnItem(5); main.idle()
-        assertEquals(k.ids[5], p.voice); assertEquals("Kokoro ${k.speakers[5].name}", a.findViewById<TextView>(R.id.voice).text)
+        assertEquals(k.ids[5], p.zh.voice); assertEquals("Kokoro ${k.speakers[5].name}", a.findViewById<TextView>(R.id.voice).text)
         // 男声另外列一页
         dialog().getButton(android.app.AlertDialog.BUTTON_NEUTRAL).performClick(); main.idle(); shadowOf(dialog()).clickOnItem(0); main.idle()
-        assertEquals(k.speakers.first { it.male }.name, k.speaker(p.voice)!!.name)
-        dialog().getButton(android.app.AlertDialog.BUTTON_NEUTRAL).performClick(); main.idle(); shadowOf(dialog()).clickOnItem(5); main.idle(); assertEquals(k.ids[5], p.voice)
+        assertEquals(k.speakers.first { it.male }.name, k.speaker(p.zh.voice)!!.name)
+        dialog().getButton(android.app.AlertDialog.BUTTON_NEUTRAL).performClick(); main.idle(); shadowOf(dialog()).clickOnItem(5); main.idle(); assertEquals(k.ids[5], p.zh.voice)
         dialog().dismiss(); main.idle()
         // 换到别的包再换回来，还是上次选的那个声音
-        press(packs, "使用"); assertEquals("chaowen", p.voice)
-        press(packs, "使用"); assertEquals(k.ids[5], p.voice)
+        press(packs, "使用"); assertEquals("chaowen", p.zh.voice)
+        press(packs, "使用"); assertEquals(k.ids[5], p.zh.voice)
         offline.delete("kokoro"); offline.delete("chaowen")
     }
 
@@ -372,6 +372,6 @@ class AppTest {
         Listening.add(l)
         Listening.play(app, import().id, 1, 0); startService(); engineReady(); settle { errors.isNotEmpty() }
         Listening.remove(l)
-        assertEquals(listOf(Listening.Error.NO_CHINESE), errors); assertFalse(Listening.playing)
+        assertEquals(listOf(Listening.Error.NO_VOICE), errors); assertFalse(Listening.playing)
     }
 }

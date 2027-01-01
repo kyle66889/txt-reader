@@ -8,6 +8,23 @@ import java.io.File
 
 class ReadTheme(val name: String, val bg: Int, val fg: Int, val dim: Int, val panel: Int, val accent: Int, val highlight: Int, val dark: Boolean = false)
 
+class VoiceChoice internal constructor(private val p: SharedPreferences, private val tail: String, val english: Boolean) {
+    /** 空串表示跟随系统默认引擎 / 默认声音 */
+    var engine: String
+        get() = p.getString("engine$tail", "")!!
+        set(v) = p.edit().putString("engine$tail", v).putString("voice$tail", "").putBoolean("anyLang$tail", false).apply()
+    var voice: String
+        get() = p.getString("voice$tail", "")!!
+        set(v) = p.edit().putString("voice$tail", v).apply()
+    /** 离线语音包里上次选的声音 */
+    fun speaker(pack: String): String = p.getString("speaker.$pack$tail", "")!!
+    fun setSpeaker(pack: String, id: String) = p.edit().putString("speaker.$pack$tail", id).apply()
+    /** 用户确认过：引擎声称不支持这种语言也照样朗读 */
+    var anyLanguage: Boolean
+        get() = p.getBoolean("anyLang$tail", false)
+        set(v) = p.edit().putBoolean("anyLang$tail", v).apply()
+}
+
 class Prefs private constructor(private val context: Context) {
     private val p: SharedPreferences = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
@@ -43,20 +60,15 @@ class Prefs private constructor(private val context: Context) {
     var pitch: Float
         get() = p.getFloat("pitch", 1f)
         set(v) = p.edit().putFloat("pitch", v).apply()
-    /** 空串表示跟随系统默认引擎 / 默认声音 */
-    var engine: String
-        get() = p.getString("engine", "")!!
-        set(v) = p.edit().putString("engine", v).putString("voice", "").putBoolean("anyLang", false).apply()
-    var voice: String
-        get() = p.getString("voice", "")!!
-        set(v) = p.edit().putString("voice", v).apply()
-    /** 离线语音包里上次选的声音 */
-    fun speaker(pack: String): String = p.getString("speaker.$pack", "")!!
-    fun setSpeaker(pack: String, id: String) = p.edit().putString("speaker.$pack", id).apply()
-    /** 用户确认过：引擎声称不支持中文也照样朗读 */
-    var anyLanguage: Boolean
-        get() = p.getBoolean("anyLang", false)
-        set(v) = p.edit().putBoolean("anyLang", v).apply()
+    /** 中文书和英文书各用各的引擎和声音 */
+    val zh = VoiceChoice(p, "", false)
+    val en = VoiceChoice(p, ".en", true)
+    fun voices(english: Boolean) = if (english) en else zh
+
+    /** 繁体书显示、朗读成简体 */
+    var simplified: Boolean
+        get() = p.getBoolean("simplified", true)
+        set(v) = p.edit().putBoolean("simplified", v).apply()
 
     private val fontDir = File(context.filesDir, "fonts")
     fun customFonts(): List<String> = fontDir.list().orEmpty().sorted()

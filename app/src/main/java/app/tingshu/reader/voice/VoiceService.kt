@@ -34,9 +34,15 @@ class VoiceService : TextToSpeechService() {
     @Volatile private var stopped = false
 
     private fun chinese(lang: String?) = lang?.lowercase(Locale.ROOT) in setOf("zho", "chi", "zh", "cmn")
+    private fun english(lang: String?) = lang?.lowercase(Locale.ROOT) in setOf("eng", "en")
     private fun china(country: String?) = country?.uppercase(Locale.ROOT) in setOf("CHN", "CN")
 
     override fun onIsLanguageAvailable(lang: String?, country: String?, variant: String?) = when {
+        english(lang) -> when {
+            voices.installed(true).isEmpty() -> TextToSpeech.LANG_NOT_SUPPORTED
+            country?.uppercase(Locale.ROOT) in setOf("USA", "US", "GBR", "GB") -> TextToSpeech.LANG_COUNTRY_AVAILABLE
+            else -> TextToSpeech.LANG_AVAILABLE
+        }
         !chinese(lang) -> TextToSpeech.LANG_NOT_SUPPORTED
         voices.installed().isEmpty() -> TextToSpeech.LANG_MISSING_DATA
         china(country) -> TextToSpeech.LANG_COUNTRY_AVAILABLE
@@ -46,20 +52,20 @@ class VoiceService : TextToSpeechService() {
     override fun onLoadLanguage(lang: String?, country: String?, variant: String?) = onIsLanguageAvailable(lang, country, variant)
     override fun onGetLanguage(): Array<String> = arrayOf("zho", "CHN", "")
 
-    override fun onGetVoices(): List<Voice> = voices.installed().flatMap { v -> v.ids }.map {
-        Voice(it, Locale.SIMPLIFIED_CHINESE, Voice.QUALITY_HIGH, Voice.LATENCY_NORMAL, false, emptySet())
-    }
+    override fun onGetVoices(): List<Voice> = listOf(false, true).flatMap { en -> voices.installed(en).flatMap { v -> v.ids(en) }.map {
+        Voice(it, if (en) Locale.US else Locale.SIMPLIFIED_CHINESE, Voice.QUALITY_HIGH, Voice.LATENCY_NORMAL, false, emptySet())
+    } }
 
     override fun onIsValidVoiceName(name: String?) = if (name != null && voices.installed(name)) TextToSpeech.SUCCESS else TextToSpeech.ERROR
     override fun onLoadVoice(name: String?) = onIsValidVoiceName(name)
     override fun onGetDefaultVoiceNameFor(lang: String?, country: String?, variant: String?): String? =
-        if (chinese(lang)) voices.installed().firstOrNull()?.defaultId else null
+        if (chinese(lang) || english(lang)) english(lang).let { en -> voices.installed(en).firstOrNull()?.ids(en)?.first() } else null
 
     override fun onStop() { stopped = true }
 
     override fun onSynthesizeText(request: SynthesisRequest, callback: SynthesisCallback) {
         stopped = false
-        val id = request.voiceName?.takeIf { voices.installed(it) } ?: voices.installed().firstOrNull()?.defaultId
+        val id = request.voiceName?.takeIf { voices.installed(it) } ?: onGetDefaultVoiceNameFor(request.language, null, null) ?: voices.installed().firstOrNull()?.defaultId
         if (id == null) { callback.error(TextToSpeech.ERROR_NOT_INSTALLED_YET); return }
         // 模型只能调语速。音调靠改变播放采样率实现，由此带来的快慢变化用语速抵消
         val pitch = (request.pitch / 100f).coerceIn(0.5f, 3f)
@@ -96,7 +102,8 @@ class VoiceService : TextToSpeechService() {
 
     /** 慢一些的模型，长句分段合成，前一段好了就先播 */
     private fun submit(k: Key): List<Future<Audio>> {
-        val parts = if (voices.find(k.voice)?.id in SLOW) KokoroText.pieces(k.text) else listOf(k.text)
+        val v = voices.find(k.voice)
+        val parts = if (v?.english(k.voice) == true) EnglishText.pieces(k.text) else if (v?.id in SLOW) KokoroText.pieces(k.text) else listOf(k.text)
         return parts.mapIndexed { i, t -> submit(k.copy(text = t), i == parts.lastIndex) }
     }
 
@@ -118,7 +125,8 @@ class VoiceService : TextToSpeechService() {
     }
 
     private fun speak(v: OfflineVoice, who: Speaker?, text: String, speed: Float): GeneratedAudio {
-        val tts = load(v.id)
+        val english = who != null && v.english(v.id(who))
+        val tts = load(if (english) ENGLISH else v.id)
         // 模型自己读得太快会吞字，太慢会读糊，所以超出 own 的部分合成后再变速
         val own = when (v.id) {
             OfflineVoices.ZIPVOICE -> speed.coerceIn(0.8f, 2f)
@@ -127,7 +135,7 @@ class VoiceService : TextToSpeechService() {
         }
         val a = try {
             when (v.id) {
-                OfflineVoices.KOKORO -> tts.generate(kokoroText.rewrite(text), who!!.sid, own)
+                OfflineVoices.KOKORO -> tts.generate(if (english) EnglishText.rewrite(text) else kokoroText.rewrite(text), who!!.sid, own)
                 OfflineVoices.ROLES -> tts.generate(SpeechText.letters(SpeechText.marks(text)), who!!.sid, own)
                 OfflineVoices.ZIPVOICE -> tts.generateWithConfig(SpeechText.numbers(SpeechText.marks(text)), GenerationConfig(
                     speed = 1f, referenceAudio = reference(who!!.sid, own), referenceSampleRate = 24_000, referenceText = REFERENCE, numSteps = 4
@@ -174,6 +182,11 @@ class VoiceService : TextToSpeechService() {
         ) else if (id == OfflineVoices.ROLES) OfflineTtsConfig(
             model = OfflineTtsModelConfig(vits = OfflineTtsVitsModelConfig(model = p("model.onnx"), lexicon = p("lexicon.txt"), tokens = p("tokens.txt")), numThreads = threads),
             ruleFsts = listOf("phone.fst", "date.fst", "number.fst").joinToString(",") { p(it) }
+        ) else if (id == ENGLISH) OfflineTtsConfig( // 不带中文的数字规则，1887 才会用英文读
+            model = OfflineTtsModelConfig(
+                kokoro = OfflineTtsKokoroModelConfig(model = p("model.onnx"), voices = p("voices.bin"), tokens = p("tokens.txt"), dataDir = p("espeak-ng-data"), lexicon = "${p("lexicon-us-en.txt")},${p("lexicon-zh.txt")}", lang = "en-us"),
+                numThreads = threads
+            )
         ) else if (id == OfflineVoices.KOKORO) OfflineTtsConfig(
             model = OfflineTtsModelConfig(
                 kokoro = OfflineTtsKokoroModelConfig(model = p("model.onnx"), voices = p("voices.bin"), tokens = p("tokens.txt"), dataDir = p("espeak-ng-data"), lexicon = "${p("lexicon-us-en.txt")},${p("lexicon-zh.txt")}"),
@@ -197,6 +210,8 @@ class VoiceService : TextToSpeechService() {
         /** 朗读服务用这个参数预告后面的句子，每句一行 */
         const val NEXT = "app.tingshu.next"
         private const val TAG = "TingshuVoice"
+        /** 同一个 Kokoro，换成读英文的设置 */
+        private const val ENGLISH = OfflineVoices.KOKORO + ":en"
         private val SLOW = setOf(OfflineVoices.KOKORO, OfflineVoices.ZIPVOICE, OfflineVoices.ROLES)
         /** voices/zipvoice 里录音的文字 */
         private const val REFERENCE = "窗外的雨渐渐停了，他合上书，轻轻地笑了笑。"
