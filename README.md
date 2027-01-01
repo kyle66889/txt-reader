@@ -4,7 +4,7 @@ A minimal Android reader for Chinese TXT novels, built around listening, with th
 
 ## Download
 
-**[Download the APK (v2.6)](https://github.com/kyle66889/txt-reader/raw/main/apk/txt-tingshu-2.6.apk)**
+**[Download the APK (v2.7)](https://github.com/kyle66889/txt-reader/raw/main/apk/txt-tingshu-2.7.apk)**
 
 Requires Android 8.0 or later. Installing over an older version keeps your books and progress. The first time you install it, Android asks you to allow your browser or file manager to install unknown apps.
 
@@ -114,6 +114,7 @@ Web pages are parsed with [jsoup](https://jsoup.org) (MIT). Source scripts run o
 
 ## Changelog
 
+- **2.7**: Switching the source of an audiobook now tries the current episode on every source it finds and marks the ones that play. Explains when a site links to sound files on another company's server that refuses them.
 - **2.6**: When a web audiobook does not start, the app no longer waits forever: it tells the sound server which page the link came from, then tries downloading the episode before playing it, and otherwise says why it failed. The player shows the source's name and what it is waiting for, and fits small screens and large text.
 - **2.5**: Imports source packages made for the 我的听书 app, after a warning.
 - **2.4**: **Download to phone** for web audiobooks, comics and novels, which continues in the background and with the screen off. Plays audiobook sites that fill in the sound link by script, audio sources whose search results are the links themselves, and audio sources with an empty content rule, where the chapter link is the sound. When a site says why an episode cannot be played, the app shows that message.

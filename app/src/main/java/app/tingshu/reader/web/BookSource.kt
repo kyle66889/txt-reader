@@ -352,19 +352,19 @@ class SourceClient internal constructor(val source: BookSource, private val time
     }
 
     /**
-     * 播放器放不出来时用：看服务器肯不肯给声音。有的服务器要知道是从哪个网页来的，和浏览器一样带上再试。
+     * 播放器放不出来时用：看服务器肯不肯给声音。有的服务器要知道是从哪个网页来的，和浏览器一样如实带上再试。
      * 返回能用的网址；都不行就说明原因
      */
     fun verify(url: String, page: String): String {
         val why = probe(url) ?: return url
         val r = Request.parse(url)
         fun origin(u: String) = Regex("^https?://[^/?#]+", RegexOption.IGNORE_CASE).find(u)?.value?.plus("/")
-        for (from in listOfNotNull(origin(page), origin(source.base), page.takeIf { it.startsWith("http", true) }?.substringBefore(",{"), origin(r.url)).distinct()) {
+        for (from in listOfNotNull(origin(page), origin(source.base), page.takeIf { it.startsWith("http", true) }?.substringBefore(",{")).distinct()) {
             val h = r.headers.filterKeys { !it.equals("Referer", true) } + ("Referer" to from)
             val u = r.url + "," + JSONObject().put("headers", JSONObject(h))
             if (probe(u) == null) return u
         }
-        throw RuleException("音频服务器（${Rules.host(r.url)}）不肯给这一集：$why")
+        throw RuleException("音频服务器（${Rules.host(r.url)}）不肯给这一集：$why" + if (Browser.same(r.url, source.base)) "" else "。音频存在别家的服务器上，多半是链接失效或不让外用，重试没有用，要换书源")
     }
 
     /** 只要开头两个字节。能给声音返回 null，不能就返回原因；网络不通照常抛出 */

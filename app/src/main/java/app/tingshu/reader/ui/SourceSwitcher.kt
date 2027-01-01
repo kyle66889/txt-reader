@@ -21,6 +21,10 @@ class SourceSwitcher(private val a: Activity, private val book: WebBook, private
     private var search: SourceSearch? = null
     private var dialog: AlertDialog? = null
     private lateinit var status: TextView
+    /** 有声书：每个书源的这一集能不能听。没有原因就是能听 */
+    private class Trial(@Volatile var busy: Boolean = true, @Volatile var why: String? = null, @Volatile var got: Pair<WebInfo, Int>? = null)
+    private val trials = HashMap<WebResult, Trial>()
+    private val gate = java.util.concurrent.Semaphore(3)
 
     fun open() {
         val view = a.layoutInflater.inflate(R.layout.dialog_switch, null)
@@ -35,7 +39,7 @@ class SourceSwitcher(private val a: Activity, private val book: WebBook, private
         again.isEnabled = false
         io.execute {
             val l = BookStore.get(a).others(book.meta.id).filter { same(it) }
-            main.post { if (d.isShowing) { found.addAll(l); adapter.notifyDataSetChanged(); if (l.isEmpty()) find() else { again.isEnabled = true; status.text = "上次找到 ${l.size} 个，点一个换过去" } } }
+            main.post { if (d.isShowing) { found.addAll(l); adapter.notifyDataSetChanged(); if (l.isEmpty()) find() else { again.isEnabled = true; status.text = "上次找到 ${l.size} 个，点一个换过去"; tryAll("上次找到 ${l.size} 个") } } }
         }
     }
 
@@ -53,7 +57,28 @@ class SourceSwitcher(private val a: Activity, private val book: WebBook, private
             if (s.finished) { again.isEnabled = true; save() }
             status.text = (if (!s.finished) "正在找《${book.meta.title}》 ${s.done}/${s.total} · 找到 ${found.size} 个" else if (found.isEmpty()) "其他书源里没有找到这本书" else "找到 ${found.size} 个，点一个换过去") +
                 if (s.finished && s.locked.isNotEmpty()) "\n另有 ${s.locked.size} 个书源要先验证，可以在“网上搜书”里处理" else ""
+            if (s.finished && found.isNotEmpty()) tryAll("找到 ${found.size} 个")
         }.start()
+    }
+
+    /** 有声书找得到不等于听得了，所以把这一集都试一下，免得一个个换过去才知道 */
+    private fun tryAll(head: String) {
+        if (book.meta.kind != Kind.AUDIO) return
+        val at = place().first
+        fun tell() {
+            if (a.isDestroyed || dialog?.isShowing != true) return
+            val all = found.mapNotNull { trials[it] }; val good = all.count { !it.busy && it.why == null }
+            status.text = head + if (all.any { it.busy }) "，正在试能不能听…" else if (good > 0) "，$good 个能听，点一个换过去" else "，这一集都听不了"
+            adapter.notifyDataSetChanged()
+        }
+        for (r in found.toList()) {
+            val t = Trial(); trials[r] = t
+            io.execute {
+                val got = runCatching { gate.acquire(); try { prepare(r, at) } finally { gate.release() } }
+                main.post { got.onSuccess { t.got = it }.onFailure { t.why = Http.reason(it) }; t.busy = false; tell() }
+            }
+        }
+        tell()
     }
 
     private fun save() { if (found.isNotEmpty()) BookStore.get(a).saveOthers(book.meta.id, found) }
@@ -75,9 +100,25 @@ class SourceSwitcher(private val a: Activity, private val book: WebBook, private
             val r = found.getOrNull(i - 1)
             view.findViewById<TextView>(R.id.name).text = r?.source?.name ?: book.sourceName
             view.findViewById<TextView>(R.id.latest).text = if (r == null) (if (form) "点这里登录或设置 · " else "") + "共 ${book.chapters.size} ${book.meta.kind.unit} · ${book.chapters.last().title}" else listOfNotNull(if (r.author.isEmpty()) "作者不详" else null, if (r.latest.isEmpty()) "没有最新章节信息" else "最新：${r.latest}").joinToString(" · ")
+            r?.let { trials[it] }?.let { t -> view.findViewById<TextView>(R.id.latest).apply { text = (if (t.busy) "正在试…" else t.why?.let { "听不了：$it" } ?: "能听") + (if (text.isNullOrEmpty()) "" else " · $text") } }
             view.findViewById<View>(R.id.current).visibility = if (r == null) View.VISIBLE else View.GONE
             return view
         }
+    }
+
+    /** 取目录和对应的这一章，取不到就抛出原因 */
+    private fun prepare(r: WebResult, at: Int): Pair<WebInfo, Int> {
+        val c = SourceClient(r.source)
+        val info = c.info(r)
+        val i = Tidy.align(book.chapters.map { it.title }, at, info.chapters.map { it.title })
+        val about = mapOf("name" to book.meta.title, "author" to book.meta.author, "bookUrl" to r.bookUrl)
+        val next = info.chapters.getOrNull(i + 1)?.url
+        when (book.meta.kind) {
+            Kind.COMIC -> c.pictures(about, info.vars, info.chapters[i], next)
+            Kind.AUDIO -> c.verify(c.audio(about, info.vars, info.chapters[i], next), info.chapters[i].url)
+            else -> c.content(about, info.vars, info.chapters[i], next)
+        }
+        return info to i
     }
 
     /** 先取到目录和当前这一章，确认能读再换，换不成时原来的书不受影响 */
@@ -86,19 +127,7 @@ class SourceSwitcher(private val a: Activity, private val book: WebBook, private
         val busy = AlertDialog.Builder(a).setMessage("正在换到“${r.source.name}”…").setCancelable(false).setNegativeButton("取消") { _, _ -> task?.cancel(true) }.show()
         val (at, offset) = place()
         task = io.submit {
-            val got = runCatching {
-                val c = SourceClient(r.source)
-                val info = c.info(r)
-                val i = Tidy.align(book.chapters.map { it.title }, at, info.chapters.map { it.title })
-                val about = mapOf("name" to book.meta.title, "author" to book.meta.author, "bookUrl" to r.bookUrl)
-                val next = info.chapters.getOrNull(i + 1)?.url
-                when (book.meta.kind) {
-                    Kind.COMIC -> c.pictures(about, info.vars, info.chapters[i], next)
-                    Kind.AUDIO -> c.audio(about, info.vars, info.chapters[i], next)
-                    else -> c.content(about, info.vars, info.chapters[i], next)
-                }
-                info to i
-            }
+            val got = runCatching { trials[r]?.got ?: prepare(r, at) }
             main.post {
                 if (a.isDestroyed || !busy.isShowing) return@post // 已取消
                 busy.dismiss()

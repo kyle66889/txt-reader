@@ -63,7 +63,7 @@ class AudioTest {
         ShadowMediaPlayer.setMediaInfoProvider { ShadowMediaPlayer.MediaInfo(length, ready) }
         thread(isDaemon = true) { while (!server.isClosed) runCatching { server.accept() }.getOrNull()?.let { s -> thread(isDaemon = true) { runCatching { s.use { serve(it) } } } } }
     }
-    @After fun tearDown() { services.forEach { runCatching { it.destroy() } }; server.close(); ShadowTextToSpeech.reset() }
+    @After fun tearDown() { Browser.engine = null; services.forEach { runCatching { it.destroy() } }; server.close(); ShadowTextToSpeech.reset() }
 
     private fun serve(s: java.net.Socket) {
         val i = s.getInputStream(); val head = StringBuilder()
@@ -378,11 +378,15 @@ class AudioTest {
     }
 
     @Test fun switchesAudioSource() {
+        Browser.engine = { q, _, _, _, _ -> Browser.Page(q.url, "") }
         val id = add(source("甲"), source("乙", "/b"), source("没有声音", "/c") { getJSONObject("ruleContent").put("content", ".none@src") }); books.saveProgress(id, 6, 50_000, 0.2f)
         val a = Robolectric.buildActivity(AudioActivity::class.java, AudioActivity.intent(app, id)).setup().get()
         a.findViewById<View>(R.id.source).performClick(); val d = ShadowAlertDialog.getLatestAlertDialog() as android.app.AlertDialog
         val l = d.findViewById<ListView>(R.id.choices); settle { d.findViewById<TextView>(R.id.status).text.startsWith("找到 2") }
         fun pick(n: String) = shadowOf(l).performItemClick((0 until l.adapter.count).first { l.adapter.getView(it, null, l).findViewById<TextView>(R.id.name).text.toString() == n })
+        // 找到以后自动试这一集，标出哪个能听
+        fun mark(n: String) = (0 until l.adapter.count).map { l.adapter.getView(it, null, l) }.first { it.findViewById<TextView>(R.id.name).text.toString() == n }.findViewById<TextView>(R.id.latest).text.toString()
+        settle { d.findViewById<TextView>(R.id.status).text.toString() == "找到 2 个，1 个能听，点一个换过去" }; assertTrue(mark("乙"), mark("乙").startsWith("能听")); assertTrue(mark("没有声音"), mark("没有声音").startsWith("听不了：这一集没有取到音频"))
         pick("没有声音"); settle { ShadowAlertDialog.getLatestAlertDialog() !== d }; assertEquals("甲", (books.open(id) as WebBook).sourceName)
         (ShadowAlertDialog.getLatestAlertDialog() as android.app.AlertDialog).getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick(); main.idle()
         pick("乙"); settle { (books.open(id) as WebBook).sourceName == "乙" }; assertEquals(6, books.progress(id)!!.chapter); assertEquals("第 7 / 30 集", a.findViewById<TextView>(R.id.chapter_count).text); assertEquals("00:00", a.findViewById<TextView>(R.id.position).text)
