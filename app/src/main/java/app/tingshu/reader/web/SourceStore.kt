@@ -7,11 +7,12 @@ import android.database.sqlite.SQLiteOpenHelper
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /** 书源的检测结果 */
-enum class SourceState(val label: String) { UNKNOWN("未检测"), OK("正常"), EMPTY("搜不到书"), DEAD("打不开") }
+enum class SourceState(val label: String) { UNKNOWN("未检测"), OK("正常"), EMPTY("搜不到书"), DEAD("打不开/太慢") }
 
 class SourceRow(val key: String, val name: String, val group: String, val url: String, val state: SourceState, val note: String, val form: Boolean = false)
 
@@ -104,30 +105,60 @@ class SourceStore private constructor(context: Context) : SQLiteOpenHelper(conte
     }
 
     /**
-     * 逐个试搜，把连不上的标出来。没连上的会用更长时间再试一次；
+     * 逐个试搜，只试一遍，把连不上的和太慢的标出来。每个书源最多等 [limit] 毫秒，到点就不再等它。
      * 如果一个都连不上，多半是手机自己没网，这时不改动任何标记，返回 false。
      */
-    fun check(keys: List<String>, cancelled: () -> Boolean, progress: (done: Int, total: Int, again: Boolean) -> Unit): Boolean {
+    fun check(keys: List<String>, cancelled: () -> Boolean, limit: Long = 8_000, progress: (done: Int, total: Int) -> Unit): Boolean {
         val results = java.util.concurrent.ConcurrentHashMap<String, Pair<SourceState, String>>()
-        fun run(list: List<String>, timeout: Int, again: Boolean) {
-            if (list.isEmpty()) return
-            val done = AtomicInteger()
-            val pool = Executors.newFixedThreadPool(minOf(32, list.size))
-            val slow = Executors.newFixedThreadPool(Browser.SLOTS)
-            val left = java.util.concurrent.CountDownLatch(list.size)
-            fun one(k: String, s: BookSource?) { if (!cancelled() && s != null) results[k] = runCatching { probe(s, timeout) }.getOrElse { SourceState.EMPTY to "规则出错" }; progress(done.incrementAndGet(), list.size, again); left.countDown() }
-            for (k in list) pool.execute { val s = if (cancelled()) null else get(k); if (s?.browserSearch == true) runCatching { slow.execute { one(k, s) } } else one(k, s) }
-            while (!left.await(300, TimeUnit.MILLISECONDS)) if (cancelled()) break
-            if (cancelled()) { pool.shutdownNow(); slow.shutdownNow() } else { pool.shutdown(); slow.shutdown() }
+        val done = AtomicInteger()
+        val timeout = minOf(limit, 5_000L).toInt()
+        // 到点的任务可能还卡在系统的域名查询里，打断不了，所以线程数不设上限，用信号量控制同时检测几个
+        val pool = Executors.newCachedThreadPool()
+        val timer = Executors.newSingleThreadScheduledExecutor()
+        val left = java.util.concurrent.CountDownLatch(keys.size)
+
+        fun finish(k: String, r: Pair<SourceState, String>?) { if (r != null && !cancelled()) results[k] = r; progress(done.incrementAndGet(), keys.size); left.countDown() }
+        /** 在 [gate] 有空位时执行 [work]；超过时间就记为太慢，并让出位置 */
+        fun start(gate: Semaphore, k: String, work: () -> Pair<SourceState, String>?) {
+            val open = java.util.concurrent.atomic.AtomicBoolean(true)
+            val job = java.util.concurrent.FutureTask<Unit> {
+                val r = runCatching(work).getOrElse { SourceState.EMPTY to "规则出错" }
+                if (open.compareAndSet(true, false)) { gate.release(); if (r != null) finish(k, r) }
+            }
+            timer.schedule({ if (open.compareAndSet(true, false)) { gate.release(); finish(k, SourceState.DEAD to "太慢，${limit / 1000} 秒没有结果"); job.cancel(true) } }, limit, TimeUnit.MILLISECONDS)
+            pool.execute(job)
         }
-        run(keys, 8_000, false)
-        if (!cancelled()) run(results.filterValues { it.first == SourceState.DEAD }.keys.toList(), 12_000, true)
-        // 中途取消时可能是被打断才失败的，所以只保留确定连上了的结果
-        val sure = if (cancelled()) results.filterValues { it.first != SourceState.DEAD } else results
-        if (!cancelled() && sure.isNotEmpty() && sure.values.all { it.first == SourceState.DEAD }) return false
+        fun Semaphore.enter(): Boolean { while (!cancelled()) if (tryAcquire(200, TimeUnit.MILLISECONDS)) return true; return false }
+
+        // 要用浏览器打开的，同时只能开几个，所以最先开始，免得都排在最后
+        val web = web().let { all -> keys.filter { it in all } }
+        val rest = web.toHashSet().let { w -> keys.filter { it !in w } }
+        val gate = Semaphore(40)
+        val pages = Semaphore(Browser.SLOTS)
+        val waiting = java.util.concurrent.LinkedBlockingQueue<Pair<String, BookSource>>()
+        pool.execute { runCatching { while (pages.enter()) { var next: Pair<String, BookSource>? = null; while (next == null && !cancelled()) next = waiting.poll(200, TimeUnit.MILLISECONDS); val (k, s) = next ?: break; start(pages, k) { probe(s, timeout) } } } }
+        for (k in web + rest) {
+            if (!gate.enter()) break
+            start(gate, k) {
+                val s = get(k)
+                when {
+                    s == null -> SourceState.EMPTY to "规则出错"
+                    !s.browserSearch -> probe(s, timeout)
+                    // 网站还在，才值得用浏览器打开
+                    else -> unreachable(s, timeout)?.let { SourceState.DEAD to it } ?: null.also { waiting.add(k to s) }
+                }
+            }
+        }
+        while (!left.await(200, TimeUnit.MILLISECONDS)) if (cancelled()) break
+        timer.shutdownNow(); pool.shutdownNow()
+        val sure = HashMap(results)
+        if (sure.isNotEmpty() && sure.values.all { it.first == SourceState.DEAD }) return cancelled()
         mark(sure)
         return true
     }
+
+    /** 可能要用浏览器打开的书源 */
+    private fun web(): Set<String> = readableDatabase.rawQuery("SELECT key FROM source WHERE json LIKE '%webView%'", null).use { c -> HashSet<String>().also { while (c.moveToNext()) it.add(c.getString(0)) } }
 
     private fun probe(s: BookSource, timeout: Int): Pair<SourceState, String> {
         // 有的书源在这里写的是网址或说明，不能拿来搜
@@ -146,6 +177,10 @@ class SourceStore private constructor(context: Context) : SQLiteOpenHelper(conte
         }
         return SourceState.EMPTY to ((error as? RuleException)?.message ?: if (error == null) "试搜没有结果" else "规则出错")
     }
+
+    private fun unreachable(s: BookSource, timeout: Int): String? = try {
+        Http.fetch(Request.parse(s.base).also { it.owner = s.key }, timeout); null
+    } catch (e: HttpException) { null } catch (e: VerifyException) { null } catch (e: Exception) { reason(e) }
 
     /** 搜索不行时再看网站首页：首页也没有响应才算打不开 */
     private fun home(s: BookSource, timeout: Int, why: String): Pair<SourceState, String> = try {

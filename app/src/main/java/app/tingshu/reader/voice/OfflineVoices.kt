@@ -15,7 +15,17 @@ class VoiceFile(val url: String, val size: Long, val sha256: String) {
     val name get() = url.substringAfterLast('/')
 }
 
-class OfflineVoice(val id: String, val name: String, val note: String, val files: List<VoiceFile>) {
+/** 语音包里的一个声音。[sid] 是模型里的编号；[gain] 把各个声音调到差不多响 */
+class Speaker(val sid: Int, val name: String, val male: Boolean, val gain: Float)
+
+/** 一个语音包。有 [speakers] 的带很多声音，选中的声音写作“包:编号” */
+class OfflineVoice(val id: String, val name: String, val note: String, val files: List<VoiceFile>, val speakers: List<Speaker> = emptyList()) {
+    fun id(s: Speaker) = "$id:${s.sid}"
+    /** 交给朗读引擎的声音名字 */
+    val ids get() = speakers.map { id(it) }.ifEmpty { listOf(id) }
+    val defaultId get() = ids.first()
+    /** 没选过，或选的已经不在了，就用第一个 */
+    fun speaker(id: String): Speaker? = speakers.firstOrNull { id(it) == id } ?: speakers.firstOrNull()
     val megabytes get() = files.sumOf { it.size } / 1_000_000
 }
 
@@ -38,8 +48,13 @@ class OfflineVoices(context: Context, val all: List<OfflineVoice> = CATALOG) {
     /** 下载结束；参数二为空表示成功 */
     var onFinish: ((OfflineVoice, String?) -> Unit)? = null
 
-    fun dir(id: String) = File(root, id)
-    fun installed(id: String) = File(dir(id), READY).exists()
+    private fun pack(id: String) = id.substringBefore(':')
+    fun find(id: String): OfflineVoice? = pack(id).let { p -> all.firstOrNull { it.id == p } }
+    /** 显示给用户的名字 */
+    fun label(id: String): String? = find(id)?.let { v -> v.speaker(id)?.let { "${v.name} ${it.name}" } ?: v.name }
+
+    fun dir(id: String) = File(root, pack(id))
+    fun installed(id: String) = id.isNotEmpty() && File(dir(id), READY).exists()
     fun installed(): List<OfflineVoice> = all.filter { installed(it.id) }
     fun delete(id: String) { File(dir(id), READY).delete(); dir(id).deleteRecursively() }
 
@@ -153,6 +168,7 @@ class OfflineVoices(context: Context, val all: List<OfflineVoice> = CATALOG) {
         private const val RELEASES = "https://github.com/k2-fsa/sherpa-onnx/releases/download"
         const val CHAOWEN = "chaowen"
         const val MATCHA = "matcha"
+        const val KOKORO = "kokoro"
 
         val CATALOG = listOf(
             OfflineVoice(CHAOWEN, "超文", "声音较低，不读英文字母", listOf(
@@ -161,7 +177,11 @@ class OfflineVoices(context: Context, val all: List<OfflineVoice> = CATALOG) {
             OfflineVoice(MATCHA, "Matcha", "女声，会读英文", listOf(
                 VoiceFile("$RELEASES/tts-models/matcha-icefall-zh-en.tar.bz2", 79033838, "271b804af570400d3bcdcb53bf6e53cc9f75180ee763b9f13eb5eaf2b0d086ef"),
                 VoiceFile("$RELEASES/vocoder-models/vocos-16khz-univ.onnx", 53882848, "b599142a1fb8ff03de3e84ac35ff537c619e56f4267a6fe894851a42844acf9e")
-            ))
+            )),
+            // int8 版只有 147 MB，但在电脑上实测慢 3 倍多，所以用完整版
+            OfflineVoice(KOKORO, "Kokoro", "100 个男女声可选，会读英文，对手机速度要求高", listOf(
+                VoiceFile("$RELEASES/tts-models/kokoro-multi-lang-v1_1.tar.bz2", 364828737, "6875844c082121da6e448dcb1e7f22f579042589e48611907a7d4913e88bed62")
+            ), KokoroSpeakers.ALL)
         )
 
         @Volatile private var instance: OfflineVoices? = null

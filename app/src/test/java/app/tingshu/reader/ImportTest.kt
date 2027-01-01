@@ -90,7 +90,7 @@ class ImportTest {
     private val dialog get() = ShadowAlertDialog.getLatestAlertDialog()
 
     private fun scan(a: Activity): AlertDialog {
-        a.findViewById<View>(R.id.empty_folder).performClick()
+        a.findViewById<View>(R.id.empty_folder).performClick(); shadowOf(dialog).clickOnItem(1)
         val started = shadowOf(a).nextStartedActivityForResult.intent
         assertEquals(Intent.ACTION_OPEN_DOCUMENT_TREE, started.action)
         shadowOf(a).receiveResult(started, Activity.RESULT_OK, Intent().setData(tree).addFlags(3))
@@ -187,6 +187,33 @@ class ImportTest {
         assertTrue("改过名.txt（已导入）" in scan(a).names())
     }
 
+    @Test fun scansDownloadsWithPermission() {
+        val down = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS).apply { deleteRecursively(); mkdirs() }
+        File(dir, "小说01.txt").copyTo(File(down, "下载的书.txt")); File(dir, "小说02.txt").copyTo(File(down, "QQ/里面的.txt")); File(down, "2026-12-30.txt").writeText("x")
+        org.robolectric.shadows.ShadowEnvironment.addExternalDir("disk0")
+        fun allow(mode: Int) = shadowOf(app.getSystemService(android.app.AppOpsManager::class.java)).setMode("android:manage_external_storage", android.os.Process.myUid(), app.packageName, mode)
+        allow(android.app.AppOpsManager.MODE_IGNORED)
+        val a = shelf()
+        // 没有权限：先说明原因，再去系统设置；回来仍没开就不扫描
+        a.findViewById<View>(R.id.empty_folder).performClick(); shadowOf(dialog).clickOnItem(0)
+        assertEquals("需要你开启一个权限", shadowOf(dialog).title); dialog.ok.performClick(); main.idle()
+        val asked = shadowOf(a).nextStartedActivityForResult.intent
+        assertEquals(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, asked.action)
+        shadowOf(a).receiveResult(asked, Activity.RESULT_CANCELED, null)
+        assertNull(dialog.findViewById<View>(R.id.select_all))
+
+        allow(android.app.AppOpsManager.MODE_ALLOWED)
+        run {
+            a.findViewById<View>(R.id.empty_folder).performClick(); shadowOf(dialog).clickOnItem(0)
+            settle { dialog.findViewById<View>(R.id.select_all) != null }
+            assertEquals(listOf("下载的书.txt", "里面的.txt"), dialog.names().sorted())
+            dialog.ok.performClick(); settle { store.list().size == 2 }
+            val m = store.list().first { it.title == "下载的书" }
+            assertEquals(SourceDeletion.DELETED, store.deleteSource(app.contentResolver, m.id))
+            assertFalse(File(down, "下载的书.txt").exists()); assertTrue(File(down, "QQ/里面的.txt").exists())
+        }
+    }
+
     @Test fun recognisesBooksFromVersion10() {
         val id = importOne("小说05.txt").id
         val f = File(app.filesDir, "books/$id/meta.json"); f.writeText(org.json.JSONObject(f.readText()).apply { remove("bytes") }.toString())
@@ -197,7 +224,7 @@ class ImportTest {
     }
 
     private fun scanFromMenu(a: Activity): AlertDialog {
-        a.findViewById<View>(R.id.add).performClick(); shadowOf(dialog).clickOnItem(1)
+        a.findViewById<View>(R.id.add).performClick(); shadowOf(dialog).clickOnItem(2)
         val started = shadowOf(a).nextStartedActivityForResult.intent
         shadowOf(a).receiveResult(started, Activity.RESULT_OK, Intent().setData(tree).addFlags(3))
         settle { dialog?.findViewById<View>(R.id.select_all) != null }

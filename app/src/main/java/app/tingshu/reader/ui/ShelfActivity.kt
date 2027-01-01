@@ -6,11 +6,14 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.DocumentsContract
+import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
 import android.widget.*
@@ -19,6 +22,7 @@ import app.tingshu.reader.core.LogFilter
 import app.tingshu.reader.core.TextDecoder
 import app.tingshu.reader.data.*
 import app.tingshu.reader.tts.Listening
+import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -42,7 +46,7 @@ class ShelfActivity : Activity(), Listening.Listener {
         findViewById<View>(R.id.search).setOnClickListener { startActivity(Intent(this, SearchActivity::class.java)) }
         findViewById<View>(R.id.empty_search).setOnClickListener { startActivity(Intent(this, SearchActivity::class.java)) }
         findViewById<View>(R.id.empty_add).setOnClickListener { pickFiles() }
-        findViewById<View>(R.id.empty_folder).setOnClickListener { pickFolder() }
+        findViewById<View>(R.id.empty_folder).setOnClickListener { chooseFolder() }
         findViewById<GridView>(R.id.grid).apply {
             emptyView = this@ShelfActivity.findViewById(R.id.empty)
             adapter = this@ShelfActivity.adapter
@@ -248,7 +252,27 @@ class ShelfActivity : Activity(), Listening.Listener {
 
     // ---- 导入 ----
 
-    private fun chooseSource() = AlertDialog.Builder(this).setTitle("导入 TXT").setItems(arrayOf("选择文件（可多选）", "扫描整个文件夹")) { _, w -> if (w == 0) pickFiles() else pickFolder() }.show()
+    /** Android 11 起，“下载”要单独列出来；更早的系统可以在选文件夹时直接选它 */
+    private val folders: List<Pair<String, () -> Unit>> get() =
+        if (Build.VERSION.SDK_INT >= 30) listOf("扫描Download（下载）文件夹" to { scanDownloads() }, "扫描其他文件夹" to { pickFolder() }) else listOf("扫描整个文件夹" to { pickFolder() })
+
+    private fun menu(items: List<Pair<String, () -> Unit>>) { AlertDialog.Builder(this).setTitle("导入 TXT").setItems(items.map { it.first }.toTypedArray()) { _, w -> items[w].second() }.show() }
+    private fun chooseSource() = menu(listOf<Pair<String, () -> Unit>>("选择文件（可多选）" to { pickFiles() }) + folders)
+    private fun chooseFolder() { if (folders.size > 1) menu(folders) else pickFolder() }
+
+    /** Android 11 起，选文件夹的界面不让选“下载”，只能由用户开启“所有文件访问权限”后直接读 */
+    @android.annotation.TargetApi(30)
+    private fun scanDownloads() {
+        if (Environment.isExternalStorageManager()) { scan(Uri.fromFile(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS))); return }
+        AlertDialog.Builder(this).setTitle("需要你开启一个权限")
+            .setMessage("Android 不让应用在选文件夹时选“下载”，要在系统设置里允许“所有文件访问权限”才能扫描。\n\n应用只用它找“下载”里的 TXT，以及在你要求时删除原文件。扫描完可以随时关掉。\n\n不想开的话，点“选择文件”，在里面打开“下载”，也可以一次选多个。")
+            .setNegativeButton("取消", null).setNeutralButton("选择文件") { _, _ -> pickFiles() }
+            .setPositiveButton("去开启") { _, _ ->
+                @Suppress("DEPRECATION")
+                try { startActivityForResult(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.fromParts("package", packageName, null)), ALL_FILES) }
+                catch (e: ActivityNotFoundException) { launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION), ALL_FILES) }
+            }.show()
+    }
 
     private fun pickFiles() = launch(
         Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
@@ -263,6 +287,8 @@ class ShelfActivity : Activity(), Listening.Listener {
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
+        // 系统设置页不返回结果，直接看有没有开启
+        if (code == ALL_FILES) { if (Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()) scanDownloads() else toast("没有开启权限，可以改用“选择文件”"); return }
         if (result != RESULT_OK || data == null) return
         if (code == FILES) {
             val clip = data.clipData
@@ -333,7 +359,21 @@ class ShelfActivity : Activity(), Listening.Listener {
         rebuild()
     }
 
-    private fun findTxt(tree: Uri, status: (String) -> Unit): Scan {
+    /** 直接读文件夹，用于“下载” */
+    private fun listFiles(top: File): List<Found> {
+        val all = ArrayList<Found>()
+        val queue = ArrayDeque(listOf(Triple(top, 0, false)))
+        while (queue.isNotEmpty() && all.size < 2000) {
+            val (dir, depth, log) = queue.removeFirst()
+            for (f in dir.listFiles().orEmpty()) {
+                if (f.isDirectory) { if (depth < 6) queue.add(Triple(f, depth + 1, log || LogFilter.isLogFolder(f.name))) }
+                else if (f.name.endsWith(".txt", true)) all.add(Found(f.name, Uri.fromFile(f), f.length(), log || LogFilter.isLogName(f.name)))
+            }
+        }
+        return all
+    }
+
+    private fun listTree(tree: Uri): List<Found> {
         class Dir(val id: String, val depth: Int, val log: Boolean)
         val all = ArrayList<Found>()
         val queue = ArrayDeque(listOf(Dir(DocumentsContract.getTreeDocumentId(tree), 0, false)))
@@ -353,7 +393,11 @@ class ShelfActivity : Activity(), Listening.Listener {
                 }
             } // 个别子目录读不了就跳过
         }
+        return all
+    }
 
+    private fun findTxt(from: Uri, status: (String) -> Unit): Scan {
+        val all = if (from.scheme == "file") listFiles(File(from.path!!)) else listTree(from)
         // 只有大小相同的文件才可能内容相同，所以不必把每个文件都读一遍
         val shelf = store.list()
         val ids = shelf.mapTo(HashSet()) { it.id }
@@ -421,6 +465,7 @@ class ShelfActivity : Activity(), Listening.Listener {
     private companion object {
         const val FILES = 1
         const val FOLDER = 2
+        const val ALL_FILES = 3
         val io = Executors.newSingleThreadExecutor()!!
         val net = Executors.newSingleThreadExecutor()!!
     }

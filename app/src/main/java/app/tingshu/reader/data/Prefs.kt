@@ -50,6 +50,9 @@ class Prefs private constructor(private val context: Context) {
     var voice: String
         get() = p.getString("voice", "")!!
         set(v) = p.edit().putString("voice", v).apply()
+    /** 离线语音包里上次选的声音 */
+    fun speaker(pack: String): String = p.getString("speaker.$pack", "")!!
+    fun setSpeaker(pack: String, id: String) = p.edit().putString("speaker.$pack", id).apply()
     /** 用户确认过：引擎声称不支持中文也照样朗读 */
     var anyLanguage: Boolean
         get() = p.getBoolean("anyLang", false)

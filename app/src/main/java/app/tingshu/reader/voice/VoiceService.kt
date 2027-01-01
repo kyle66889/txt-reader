@@ -25,10 +25,11 @@ class VoiceService : TextToSpeechService() {
     private class Audio(val pcm: ByteArray, val sampleRate: Int)
 
     /** 正在合成或合成好还没读的句子 */
-    private val ready = LinkedHashMap<Key, Future<Audio>>()
+    private val ready = LinkedHashMap<Key, List<Future<Audio>>>()
     /** 只在 worker 线程使用 */
     private var model: OfflineTts? = null
     private var modelId = ""
+    private val kokoroText by lazy { KokoroText(File(voices.dir(OfflineVoices.KOKORO), "lexicon-us-en.txt")) }
 
     @Volatile private var stopped = false
 
@@ -45,57 +46,72 @@ class VoiceService : TextToSpeechService() {
     override fun onLoadLanguage(lang: String?, country: String?, variant: String?) = onIsLanguageAvailable(lang, country, variant)
     override fun onGetLanguage(): Array<String> = arrayOf("zho", "CHN", "")
 
-    override fun onGetVoices(): List<Voice> = voices.installed().map {
-        Voice(it.id, Locale.SIMPLIFIED_CHINESE, Voice.QUALITY_HIGH, Voice.LATENCY_NORMAL, false, emptySet())
+    override fun onGetVoices(): List<Voice> = voices.installed().flatMap { v -> v.ids }.map {
+        Voice(it, Locale.SIMPLIFIED_CHINESE, Voice.QUALITY_HIGH, Voice.LATENCY_NORMAL, false, emptySet())
     }
 
     override fun onIsValidVoiceName(name: String?) = if (name != null && voices.installed(name)) TextToSpeech.SUCCESS else TextToSpeech.ERROR
     override fun onLoadVoice(name: String?) = onIsValidVoiceName(name)
     override fun onGetDefaultVoiceNameFor(lang: String?, country: String?, variant: String?): String? =
-        if (chinese(lang)) voices.installed().firstOrNull()?.id else null
+        if (chinese(lang)) voices.installed().firstOrNull()?.defaultId else null
 
     override fun onStop() { stopped = true }
 
     override fun onSynthesizeText(request: SynthesisRequest, callback: SynthesisCallback) {
         stopped = false
-        val id = request.voiceName?.takeIf { voices.installed(it) } ?: voices.installed().firstOrNull()?.id
+        val id = request.voiceName?.takeIf { voices.installed(it) } ?: voices.installed().firstOrNull()?.defaultId
         if (id == null) { callback.error(TextToSpeech.ERROR_NOT_INSTALLED_YET); return }
         // 模型只能调语速。音调靠改变播放采样率实现，由此带来的快慢变化用语速抵消
         val pitch = (request.pitch / 100f).coerceIn(0.5f, 3f)
         val speed = (request.speechRate / 100f / pitch).coerceIn(0.2f, 5f)
+        var current: List<Future<Audio>> = emptyList()
         try {
             val key = Key(id, request.charSequenceText.toString(), speed)
-            val current = ready[key] ?: submit(key)
-            ready.values.forEach { if (it !== current) it.cancel(false) } // 跳到别处后，旧的预合成就没用了
-            ready.clear()
-            // 播这一句的同时合成下一句，句子之间才不会停顿
-            request.params?.getString(NEXT)?.let { val n = Key(id, it, speed); ready[n] = submit(n) }
-            val audio = current.get()
-            if (stopped) return
-            if (callback.start((audio.sampleRate * pitch).toInt(), AudioFormat.ENCODING_PCM_16BIT, 1) != TextToSpeech.SUCCESS) return
-            val step = callback.maxBufferSize and 1.inv()
-            var i = 0
-            while (i < audio.pcm.size && !stopped) {
-                val n = minOf(step, audio.pcm.size - i)
-                if (callback.audioAvailable(audio.pcm, i, n) != TextToSpeech.SUCCESS) return
-                i += n
+            current = ready[key] ?: submit(key)
+            // 播这一句的同时合成后面的，句子之间才不会停顿
+            val next = request.params?.getString(NEXT)?.split('\n').orEmpty().map { Key(id, it, speed) }
+            ready.keys.toList().forEach { if (it != key && it !in next) ready.remove(it)?.forEach { f -> f.cancel(false) } } // 跳到别处后，旧的预合成就没用了
+            ready.remove(key)
+            for (n in next) ready.getOrPut(n) { submit(n) }
+            for ((part, future) in current.withIndex()) {
+                val audio = future.get()
+                if (stopped) return
+                if (part == 0 && callback.start((audio.sampleRate * pitch).toInt(), AudioFormat.ENCODING_PCM_16BIT, 1) != TextToSpeech.SUCCESS) return
+                val step = callback.maxBufferSize and 1.inv()
+                var i = 0
+                while (i < audio.pcm.size && !stopped) {
+                    val n = minOf(step, audio.pcm.size - i)
+                    if (callback.audioAvailable(audio.pcm, i, n) != TextToSpeech.SUCCESS) return
+                    i += n
+                }
             }
             callback.done()
         } catch (e: Exception) {
             Log.e(TAG, "synthesis failed", e)
             callback.error(TextToSpeech.ERROR_SYNTHESIS)
+        } finally {
+            current.forEach { it.cancel(false) } // 中途停下时，这句剩下的不用再合成
         }
     }
 
-    private fun submit(k: Key): Future<Audio> = worker.submit<Audio> {
+    /** Kokoro 慢一些，长句分段合成，前一段好了就先播 */
+    private fun submit(k: Key): List<Future<Audio>> {
+        val parts = if (voices.find(k.voice)?.id == OfflineVoices.KOKORO) KokoroText.pieces(k.text) else listOf(k.text)
+        return parts.mapIndexed { i, t -> submit(k.copy(text = t), i == parts.lastIndex) }
+    }
+
+    private fun submit(k: Key, end: Boolean): Future<Audio> = worker.submit<Audio> {
         val began = System.nanoTime()
-        val a = load(k.voice).generate(k.text, 0, k.speed)
+        val v = voices.find(k.voice)!!
+        val who = v.speaker(k.voice)
+        val a = load(v.id).generate(if (v.id == OfflineVoices.KOKORO) kokoroText.rewrite(k.text) else k.text, who?.sid ?: 0, k.speed)
         val s = a.samples
-        val gap = a.sampleRate * (if (k.voice == OfflineVoices.MATCHA) 150 else 250) / 1000 // 句间停顿；两个模型自带的长短不同
+        val gap = a.sampleRate * (when (v.id) { OfflineVoices.MATCHA -> 150; OfflineVoices.KOKORO -> if (end) 100 else 0; else -> 250 }) / 1000 // 句间停顿；几个模型自带的长短不同
+        val loud = 32767f * (who?.gain ?: 1f)
         val pcm = ByteArray((s.size + gap) * 2)
         for (i in s.indices) {
-            val v = (s[i] * 32767f).toInt().coerceIn(-32768, 32767)
-            pcm[i * 2] = v.toByte(); pcm[i * 2 + 1] = (v shr 8).toByte()
+            val x = (s[i] * loud).toInt().coerceIn(-32768, 32767)
+            pcm[i * 2] = x.toByte(); pcm[i * 2 + 1] = (x shr 8).toByte()
         }
         Log.i(TAG, "${k.voice}: ${s.size * 1000L / a.sampleRate} ms of speech in ${(System.nanoTime() - began) / 1_000_000} ms")
         Audio(pcm, a.sampleRate)
@@ -109,6 +125,12 @@ class VoiceService : TextToSpeechService() {
         val c = if (id == OfflineVoices.MATCHA) OfflineTtsConfig(
             model = OfflineTtsModelConfig(
                 matcha = OfflineTtsMatchaModelConfig(acousticModel = p("model-steps-3.onnx"), vocoder = p("vocos-16khz-univ.onnx"), lexicon = p("lexicon.txt"), tokens = p("tokens.txt"), dataDir = p("espeak-ng-data")),
+                numThreads = threads
+            ),
+            ruleFsts = listOf("phone-zh.fst", "date-zh.fst", "number-zh.fst").joinToString(",") { p(it) }
+        ) else if (id == OfflineVoices.KOKORO) OfflineTtsConfig(
+            model = OfflineTtsModelConfig(
+                kokoro = OfflineTtsKokoroModelConfig(model = p("model.onnx"), voices = p("voices.bin"), tokens = p("tokens.txt"), dataDir = p("espeak-ng-data"), lexicon = "${p("lexicon-us-en.txt")},${p("lexicon-zh.txt")}"),
                 numThreads = threads
             ),
             ruleFsts = listOf("phone-zh.fst", "date-zh.fst", "number-zh.fst").joinToString(",") { p(it) }
@@ -126,7 +148,7 @@ class VoiceService : TextToSpeechService() {
     }
 
     companion object {
-        /** 朗读服务用这个参数预告下一句 */
+        /** 朗读服务用这个参数预告后面的句子，每句一行 */
         const val NEXT = "app.tingshu.next"
         private const val TAG = "TingshuVoice"
     }

@@ -26,12 +26,10 @@ object Listening {
     var word = 0
         private set
 
-    /** 定时关闭：到点时刻（elapsedRealtime），0 为未设；或读完本章停止 */
+    /** 定时关闭：到点时刻（elapsedRealtime），0 为未设 */
     var timerAt = 0L
         private set
     var timerMinutes = 0
-        private set
-    var stopAtChapterEnd = false
         private set
 
     val active get() = bookId != null
@@ -53,10 +51,9 @@ object Listening {
     }
 
     internal fun fail(e: Error) = listeners.toList().forEach { it.onListeningError(e) }
-    internal fun setTimerState(minutes: Int, chapterEnd: Boolean) {
+    internal fun setTimerState(minutes: Int) {
         timerMinutes = minutes
         timerAt = if (minutes > 0) SystemClock.elapsedRealtime() + minutes * 60_000L else 0
-        stopAtChapterEnd = chapterEnd
         notifyChanged()
     }
     private fun notifyChanged() = listeners.toList().forEach { it.onListeningChanged() }
@@ -81,5 +78,4 @@ object Listening {
     fun settingsChanged() { TtsService.instance?.reload() }
 
     fun setTimer(minutes: Int) { TtsService.instance?.setTimer(minutes) }
-    fun setStopAtChapterEnd() { TtsService.instance?.setTimer(-1) }
 }

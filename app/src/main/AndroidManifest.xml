@@ -5,6 +5,8 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- 下载离线人声，以及访问用户自己导入的书源 -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 只在用户要扫描“下载”文件夹时才请他开启：Android 11 起选文件夹的界面不让选它 -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <!-- Android 11 起必须声明，才能看到手机上安装的 TTS 引擎 -->
     <queries><intent><action android:name="android.intent.action.TTS_SERVICE" /></intent></queries>
 

@@ -128,12 +128,12 @@ class SourcesActivity : Activity() {
         val keys = shown.map { it.key }
         val busy = AlertDialog.Builder(this).setTitle("正在检测书源").setMessage("0/${keys.size}").setCancelable(false).setNegativeButton("停止") { _, _ -> cancelled = true }.show()
         io.execute {
-            val ok = store.check(keys, { cancelled }) { n, total, again -> main.post { if (!isDestroyed) busy.setMessage(if (again) "复查连不上的 $n/$total" else "$n/$total") } }
+            val ok = store.check(keys, { cancelled }) { n, total -> main.post { if (!isDestroyed) busy.setMessage("$n/$total") } }
             main.post {
                 if (isDestroyed) return@post
                 busy.dismiss()
                 reload()
-                if (!ok) { alert("没有得出结果", "所有书源都连不上，多半是手机的网络不通，所以没有标记任何书源。请检查网络后再试。"); return@post }
+                if (!ok) { alert("没有得出结果", "所有书源都连不上或太慢，多半是手机的网络不通，所以没有标记任何书源。请检查网络后再试。"); return@post }
                 val checked = all.filter { it.key in keys }
                 val dead = checked.filter { it.state == SourceState.DEAD }
                 val count = SourceState.entries.drop(1).joinToString("，") { s -> "${s.label} ${checked.count { it.state == s }} 个" }
@@ -142,7 +142,7 @@ class SourcesActivity : Activity() {
                     filter = SourceState.DEAD; forms = false
                     picked.clear(); picked.addAll(dead.map { it.key })
                     show()
-                    alert("检测完成", "$count。\n\n打不开的已经列出并选中，看过没问题就点下面的“删除”。")
+                    alert(if (cancelled) "检测已停止" else "检测完成", "$count。\n\n打不开和太慢的已经列出并选中，看过没问题就点下面的“删除”。")
                 }
             }
         }
@@ -168,7 +168,9 @@ class SourcesActivity : Activity() {
 
     @Suppress("DEPRECATION")
     private fun pick() = try {
-        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 1)
+        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+            // 只列出 JSON。Android 9 及更早不认识 .json，当作 octet-stream
+            .putExtra(Intent.EXTRA_MIME_TYPES, listOfNotNull("application/json", "text/json", "application/x-json", "application/octet-stream".takeIf { android.os.Build.VERSION.SDK_INT < 29 }).toTypedArray()), 1)
     } catch (e: ActivityNotFoundException) { toast("系统没有文件选择器") }
 
     @Deprecated("Deprecated in Java")

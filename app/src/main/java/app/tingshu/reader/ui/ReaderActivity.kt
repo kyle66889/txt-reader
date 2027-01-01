@@ -22,6 +22,7 @@ import android.widget.*
 import app.tingshu.reader.R
 import app.tingshu.reader.data.*
 import app.tingshu.reader.tts.Listening
+import app.tingshu.reader.voice.OfflineVoice
 import app.tingshu.reader.voice.OfflineVoices
 import app.tingshu.reader.web.WebBook
 import java.util.Locale
@@ -382,11 +383,10 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
         val t = findViewById<TextView>(R.id.timer_state)
         t.text = when {
             !listening -> "开始朗读后可设置"
-            Listening.stopAtChapterEnd -> "读完本章后停止"
             Listening.timerAt > 0 -> (Listening.timerLeft / 1000).let { "%d:%02d 后停止".format(it / 60, it % 60) }
             else -> "未开启"
         }
-        val key = "$listening/${Listening.timerAt}/${Listening.stopAtChapterEnd}/${prefs.night}/${prefs.dayTheme}"
+        val key = "$listening/${Listening.timerAt}/${prefs.night}/${prefs.dayTheme}"
         if (overlay == Overlay.LISTEN && key != timerKey) { timerKey = key; buildTimer() }
         findViewById<TextView>(R.id.btn_listen_text).text = if (listening) "正在听" else "听书"
     }
@@ -395,11 +395,10 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
 
     private fun buildTimer() {
         val minutes = Listening.timerMinutes
-        val off = Listening.timerAt == 0L && !Listening.stopAtChapterEnd
+        val off = Listening.timerAt == 0L
         fun set(m: Int) { if (listening) { Listening.setTimer(m) } else toast("先开始朗读，再设置定时") }
         choices(R.id.timers, buildList {
             add(Choice("不限", off) { set(0) })
-            add(Choice("读完本章", Listening.stopAtChapterEnd) { if (listening) Listening.setStopAtChapterEnd() else toast("先开始朗读，再设置定时") })
             for (m in PRESETS) add(Choice("${m}分钟", minutes == m) { set(m) })
             add(Choice(if (minutes > 0 && minutes !in PRESETS) "自定义 ${minutes}分" else "自定义", minutes > 0 && minutes !in PRESETS) { customTimer { set(it) } })
         })
@@ -441,7 +440,7 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
         val engines = runCatching { probe?.engines }.getOrNull().orEmpty()
         findViewById<TextView>(R.id.engine).text = if (prefs.engine == packageName) OFFLINE else if (prefs.engine.isEmpty()) "跟随系统" + (engines.firstOrNull { it.name == probe?.defaultEngine }?.let { "（${it.label}）" } ?: "")
         else engines.firstOrNull { it.name == prefs.engine }?.label ?: prefs.engine
-        findViewById<TextView>(R.id.voice).text = if (prefs.engine == packageName) (offline.installed(prefs.voice).let { on -> offline.all.firstOrNull { on && it.id == prefs.voice } } ?: offline.installed().firstOrNull())?.name ?: "点这里下载声音"
+        findViewById<TextView>(R.id.voice).text = if (prefs.engine == packageName) (if (offline.installed(prefs.voice)) offline.label(prefs.voice) else offline.installed().firstOrNull()?.let { offline.label(it.id) }) ?: "点这里下载声音"
         else if (prefs.voice.isEmpty()) "默认中文" else voices().firstOrNull { it.second == prefs.voice }?.first ?: "默认中文"
     }
 
@@ -475,10 +474,17 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
 
     private fun offlineReady(id: String, name: String, error: String?) {
         if (error != null) AlertDialog.Builder(this).setTitle("“$name”没有下载完").setMessage(error).setPositiveButton("知道了", null).show()
-        else { useOffline(id); labelEngine(); offline.onChange?.invoke(); toast("“$name”可以用了") }
+        else {
+            useOffline(id); labelEngine(); offline.onChange?.invoke()
+            toast(if (offline.find(id)?.speakers.isNullOrEmpty()) "“$name”可以用了" else "“$name”可以用了，点“选声音”挑一个喜欢的")
+        }
     }
 
-    private fun useOffline(id: String) {
+    /** 只给出语音包时，用上次在这个包里选的声音 */
+    private fun useOffline(pack: String) {
+        val v = offline.find(pack) ?: return
+        val id = if (pack in v.ids) pack else prefs.speaker(v.id).takeIf { it in v.ids } ?: v.defaultId
+        if (v.speakers.isNotEmpty()) prefs.setSpeaker(v.id, id)
         if (prefs.engine == packageName && prefs.voice == id) return
         prefs.engine = packageName; prefs.voice = id
         loadEngine(); Listening.settingsChanged()
@@ -494,13 +500,14 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
                 val job = offline.job
                 val mine = job?.voice === v
                 val on = offline.installed(v.id)
-                val using = on && prefs.engine == packageName && (prefs.voice == v.id || !offline.installed(prefs.voice) && offline.installed().first() === v)
+                val using = on && prefs.engine == packageName && (offline.find(prefs.voice) === v || !offline.installed(prefs.voice) && offline.installed().first() === v)
                 val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, pad / 2, 0, pad / 2) }
                 row.addView(TextView(this).apply {
                     textSize = 16f
                     text = v.name + "\n" + when {
                         mine && job!!.unpacking -> "正在安装…"
                         mine -> "正在下载 ${job!!.percent}%"
+                        using && v.speakers.isNotEmpty() -> "正在用：${v.speaker(prefs.voice)!!.name}"
                         else -> v.note
                     }
                 }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -519,7 +526,8 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
                                 labelEngine(); fill()
                             }.show()
                         }
-                        button(if (using) "使用中" else "使用", !using) { useOffline(v.id); labelEngine(); fill() }
+                        if (using && v.speakers.isNotEmpty()) button("选声音") { chooseSpeaker(v) }
+                        else button(if (using) "使用中" else "使用", !using) { useOffline(v.id); labelEngine(); fill() }
                     }
                 }
                 box.addView(row)
@@ -532,6 +540,23 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
         main.postDelayed(timer, 500)
         AlertDialog.Builder(this).setTitle(OFFLINE).setView(ScrollView(this).apply { addView(box) }).setPositiveButton("完成", null)
             .setOnDismissListener { offline.onChange = null; main.removeCallbacks(timer) }.show()
+    }
+
+    /** 一个包里的全部声音：点哪个就用哪个，并马上听到 */
+    private fun chooseSpeaker(v: OfflineVoice, male: Boolean = v.speaker(prefs.voice)!!.male) {
+        val list = v.speakers.filter { it.male == male }
+        AlertDialog.Builder(this).setTitle("${v.name} 的声音").setSingleChoiceItems(list.map { it.name }.toTypedArray(), list.indexOf(v.speaker(prefs.voice))) { _, i ->
+            useOffline(v.id(list[i])); labelEngine()
+            if (!listening) sample(prefs.voice) // 正在听书时，会直接用新声音重读这一句
+        }.setPositiveButton("完成", null).setNeutralButton(if (male) "看女声" else "看男声") { _, _ -> chooseSpeaker(v, !male) }.setOnDismissListener { runCatching { probe?.stop() }; offline.onChange?.invoke() }.show()
+    }
+
+    private fun sample(id: String) {
+        val t = probe?.takeIf { probeReady && probeEngine == packageName } ?: run { toast("语音引擎还没准备好，稍等再点一次"); return }
+        val voice = runCatching { t.voices }.getOrNull()?.firstOrNull { it.name == id } ?: return
+        t.voice = voice
+        t.setSpeechRate(prefs.rate); t.setPitch(prefs.pitch)
+        t.speak(SAMPLE, TextToSpeech.QUEUE_FLUSH, null, "sample")
     }
 
     private fun chooseVoice() {
@@ -621,6 +646,7 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
     companion object {
         private const val FONT = 1
         private const val OFFLINE = "离线人声"
+        private const val SAMPLE = "雨下了一整夜，街上的灯一盏一盏灭了。她轻声问道，你怎么还在这里？"
         private val PRESETS = listOf(15, 30, 60, 90)
         fun intent(c: Context, id: String): Intent = Intent(c, ReaderActivity::class.java).putExtra("book", id)
     }

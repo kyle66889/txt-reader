@@ -75,6 +75,7 @@ class MockSite {
     private fun reply(path: String, body: String, head: String): Triple<Int, String, ByteArray> {
         val q = java.net.URLDecoder.decode(path.substringAfter("q=", ""), "UTF-8")
         return when {
+            path.startsWith("/slow") -> { Thread.sleep(4_000); html("") }
             path.startsWith("/none") -> html("<p>没有结果</p>")
             path.startsWith("/error") -> Triple(500, "text/html", ByteArray(0))
             path.startsWith("/jump") -> Triple(302, "text/html", "/book/1".toByteArray())
@@ -287,7 +288,7 @@ class WebTest {
         assertEquals("书源 5", a.findViewById<TextView>(R.id.title).text)
         a.findViewById<View>(R.id.check).performClick()
         settle { message().contains("正常") }
-        assertTrue(message(), message().startsWith("正常 2 个，搜不到书 1 个，打不开 2 个"))
+        assertTrue(message(), message().startsWith("正常 2 个，搜不到书 1 个，打不开/太慢 2 个"))
         assertEquals(mapOf("好的" to SourceState.OK, "没结果" to SourceState.EMPTY, "报错" to SourceState.DEAD, "关站" to SourceState.DEAD, "说明不是关键词" to SourceState.OK), sources.list().associate { it.name to it.state })
         press()
         val list = a.findViewById<ListView>(R.id.list)
@@ -301,10 +302,24 @@ class WebTest {
         shot(a, "21-sources")
     }
 
+    @Test fun slowSourcesAreDroppedAfterOnePass() {
+        sources.import(parse(site.source("好的"), site.source("慢的", "/slow", "/s"), site.source("网页慢", "/search?q={{key}},{'webView':true}", "/w"), site.source("网页好", "/good?q={{key}},{'webView':true}", "/g"),
+            site.source("网页关站", "/search?q={{key}},{'webView':true}", "").put("bookSourceUrl", "http://127.0.0.1:1")))
+        val opened = Collections.synchronizedList(ArrayList<String>())
+        Browser.engine = { q, _, _, _, _ -> opened.add(q.url); if ("/good" !in q.url) Thread.sleep(20_000); Browser.Page(q.url, "<div class=item><h3><a href='/book/1'>书</a></h3></div>") }
+        val began = System.nanoTime(); var last = 0 to 0
+        try { assertTrue(sources.check(sources.list().map { it.key }, { false }, 1_500) { n, t -> synchronized(site) { if (n > last.first) last = n to t } }) } finally { Browser.engine = null }
+        assertTrue("不再等慢的，也不复测", (System.nanoTime() - began) / 1e9 < 5)
+        assertEquals(5 to 5, last)
+        assertEquals(mapOf("好的" to SourceState.OK, "慢的" to SourceState.DEAD, "网页慢" to SourceState.DEAD, "网页好" to SourceState.OK, "网页关站" to SourceState.DEAD), sources.list().associate { it.name to it.state })
+        assertTrue(sources.list().first { it.name == "慢的" }.note.startsWith("太慢")); assertEquals("慢的只试一次", 1, site.log.count { "/slow" in it })
+        assertEquals("网站已关的不开网页", 2, opened.size)
+    }
+
     @Test fun offlinePhoneDoesNotMarkSourcesDead() {
         sources.import(parse(site.source("甲"), site.source("乙", id = "/b")))
         site.down = true
-        assertFalse(sources.check(sources.list().map { it.key }, { false }) { _, _, _ -> })
+        assertFalse(sources.check(sources.list().map { it.key }, { false }) { _, _ -> })
         assertTrue(sources.list().all { it.state == SourceState.UNKNOWN })
     }
 
@@ -316,6 +331,8 @@ class WebTest {
             settle { !message().startsWith("正在") }
             return message()
         }
+        SourcesActivity::class.java.getDeclaredMethod("pick").apply { isAccessible = true }.invoke(a)
+        assertEquals("只列出 JSON", listOf("application/json", "text/json", "application/x-json"), shadowOf(a).nextStartedActivityForResult.intent.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)!!.toList())
         assertEquals("新增 2 个", once()); assertEquals("新增 0 个\n跳过 2 个重复的", once())
         f.writeText("不是书源"); assertEquals("内容不是书源 JSON", once())
     }
@@ -430,7 +447,7 @@ class WebTest {
         // 检测时算“还在”，不会被一键删除
         site.verifyHome = true
         sources.import(parse(site.source("只有首页要验证", "/404")))
-        sources.check(sources.list().map { it.key }, { false }) { _, _, _ -> }
+        sources.check(sources.list().map { it.key }, { false }) { _, _ -> }
         assertEquals(SourceState.EMPTY, sources.list().single().state)
         // 用户在应用内浏览器里完成之后，带上 cookie 就能取到
         Http.setCookies(site.base, "pass=1")

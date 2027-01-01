@@ -163,17 +163,17 @@ class TtsService : Service() {
         closed = true
         wantPlay = false
         halt()
-        Listening.setTimerState(0, false)
+        Listening.setTimerState(0)
         Listening.update(null, false)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
-    /** minutes > 0 定时；-1 读完本章；0 取消 */
+    /** minutes > 0 定时；0 取消 */
     fun setTimer(minutes: Int) {
         main.removeCallbacks(timer)
         if (minutes > 0) main.postDelayed(timer, minutes * 60_000L)
-        Listening.setTimerState(minutes.coerceAtLeast(0), minutes < 0)
+        Listening.setTimerState(minutes)
     }
 
     private val timer = Runnable { shutdown() }
@@ -285,9 +285,9 @@ class TtsService : Service() {
         }
     }
 
-    /** 离线人声靠它提前合成下一句；其他引擎会忽略这个参数 */
+    /** 离线人声靠它提前合成后面两句；其他引擎会忽略这个参数 */
     private fun ahead(t: ChapterText, i: Int): Bundle? =
-        if (ttsEngine != packageName) null else t.sentences.getOrNull(i)?.let { Bundle().apply { putString(VoiceService.NEXT, SentenceSplitter.speakable(t.text, it)) } }
+        if (ttsEngine != packageName) null else t.sentences.subList(minOf(i, t.sentences.size), minOf(i + 2, t.sentences.size)).ifEmpty { null }?.let { l -> Bundle().apply { putString(VoiceService.NEXT, l.joinToString("\n") { SentenceSplitter.speakable(t.text, it) }) } }
 
     private val progress = object : UtteranceProgressListener() {
         private fun on(id: String?, block: (Int) -> Unit) {
@@ -322,7 +322,7 @@ class TtsService : Service() {
         // Handler 的计时在 CPU 休眠时会变慢，所以每句再按真实时间核对一次
         if (Listening.timerExpired) { shutdown(); return }
         if (i >= text!!.sentences.size - 1) {
-            if (Listening.stopAtChapterEnd) shutdown() else loadChapter(chapter + 1)
+            loadChapter(chapter + 1)
         } else {
             sentence = maxOf(sentence, i + 1)
             fill()

@@ -109,14 +109,14 @@ class AppTest {
 
         // 还没下载：选“离线人声”只打开下载界面，不切换引擎
         openVoices()
-        assertEquals(listOf("下载 60 MB", "下载 132 MB", "完成"), buttons().map { it.text.toString() }); assertEquals("", Prefs.get(app).engine)
+        assertEquals(listOf("下载 60 MB", "下载 132 MB", "下载 364 MB", "完成"), buttons().map { it.text.toString() }); assertEquals("", Prefs.get(app).engine)
         press("完成")
 
         for (id in listOf("chaowen", "matcha")) File(offline.dir(id), ".ready").apply { parentFile!!.mkdirs() }.createNewFile()
         openVoices(); assertEquals(app.packageName, Prefs.get(app).engine)
         assertEquals("超文", a.findViewById<TextView>(R.id.voice).text); assertEquals("离线人声", a.findViewById<TextView>(R.id.engine).text)
         a.findViewById<View>(R.id.voice).performClick(); main.idle()
-        assertEquals(listOf("删除", "使用中", "删除", "使用", "完成"), buttons().map { it.text.toString() })
+        assertEquals(listOf("删除", "使用中", "删除", "使用", "下载 364 MB", "完成"), buttons().map { it.text.toString() })
         System.getProperty("shots").orEmpty().ifEmpty { null }?.let { p ->
             val v = dialog().window!!.decorView
             val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888); v.draw(Canvas(b))
@@ -129,6 +129,32 @@ class AppTest {
         assertFalse(offline.installed("matcha")); assertEquals("chaowen", Prefs.get(app).voice)
         a.findViewById<View>(R.id.voice).performClick(); main.idle(); press("删除"); dialog().getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick(); main.idle()
         assertEquals("", Prefs.get(app).engine)
+    }
+
+    @Test fun choosesSpeakerInsideAPack() {
+        val offline = OfflineVoices.get(app)
+        for (id in listOf("chaowen", "kokoro")) File(offline.dir(id), ".ready").apply { parentFile!!.mkdirs() }.createNewFile()
+        val p = Prefs.get(app); p.engine = app.packageName; p.voice = "chaowen"
+        val a = reader(import().id)
+        fun dialog() = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()
+        fun press(d: android.app.AlertDialog, label: String) {
+            fun find(v: View): View? = if (v is Button && v.isShown && v.text.toString() == label) v else if (v is ViewGroup) (0 until v.childCount).firstNotNullOfOrNull { find(v.getChildAt(it)) } else null
+            find(d.window!!.decorView)!!.performClick(); main.idle()
+        }
+        a.findViewById<View>(R.id.voice).performClick(); main.idle()
+        val packs = dialog(); val k = offline.find("kokoro")!!
+        press(packs, "使用"); assertEquals(k.defaultId, p.voice)
+        press(packs, "选声音"); shadowOf(dialog()).clickOnItem(5); main.idle()
+        assertEquals(k.ids[5], p.voice); assertEquals("Kokoro ${k.speakers[5].name}", a.findViewById<TextView>(R.id.voice).text)
+        // 男声另外列一页
+        dialog().getButton(android.app.AlertDialog.BUTTON_NEUTRAL).performClick(); main.idle(); shadowOf(dialog()).clickOnItem(0); main.idle()
+        assertEquals(k.speakers.first { it.male }.name, k.speaker(p.voice)!!.name)
+        dialog().getButton(android.app.AlertDialog.BUTTON_NEUTRAL).performClick(); main.idle(); shadowOf(dialog()).clickOnItem(5); main.idle(); assertEquals(k.ids[5], p.voice)
+        dialog().dismiss(); main.idle()
+        // 换到别的包再换回来，还是上次选的那个声音
+        press(packs, "使用"); assertEquals("chaowen", p.voice)
+        press(packs, "使用"); assertEquals(k.ids[5], p.voice)
+        offline.delete("kokoro"); offline.delete("chaowen")
     }
 
     @Test fun importsAndRejects() {
@@ -275,16 +301,13 @@ class AppTest {
         assertTrue(shadowOf(service!!.get()).isStoppedBySelf)
     }
 
-    @Test fun stopsAtChapterEnd() {
+    @Test fun continuesIntoNextChapter() {
         val m = import()
         Listening.play(app, m.id, 3, 0); startService(); settle { Listening.end > 0 }
-        Listening.setStopAtChapterEnd()
         val tts = shadowOf(engineReady())
-        settle { !Listening.active }
-        val spoken = tts.spokenTextList
-        assertEquals("第3章 渡口", spoken.first()); assertEquals("没有人回答。", spoken.last())
-        assertEquals(store.open(m.id)!!.load(3).sentences.size, spoken.size)
-        assertFalse(Listening.active); assertEquals(3, store.progress(m.id)!!.chapter)
+        // 假引擎一瞬间就“读完”，所以看它读过什么，而不是现在读到哪
+        settle { tts.spokenTextList.any { it.startsWith("第4章") } }
+        assertEquals("第3章 渡口", tts.spokenTextList.first()); assertTrue("没有人回答。" in tts.spokenTextList)
     }
 
     @Test fun importsFontAndRejectsJunk() {

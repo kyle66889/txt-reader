@@ -74,7 +74,7 @@ class BookStore private constructor(private val context: Context) {
         if (TextDecoder.looksBinary(bytes)) throw ImportException("不是 TXT 文本文件")
         val id = hash(bytes)
         val dir = File(root, id)
-        if (runCatching { DocumentsContract.isDocumentUri(context, uri) }.getOrDefault(false)) sources.edit().putString(id, uri.toString()).apply()
+        if (shared(uri) != null || runCatching { DocumentsContract.isDocumentUri(context, uri) }.getOrDefault(false)) sources.edit().putString(id, uri.toString()).apply()
         if (dir.exists()) runCatching {
             val old = readMeta(dir)
             return if (old.bytes > 0) old else old.copy(bytes = bytes.size.toLong()).also { writeMeta(dir, it) }
@@ -207,9 +207,13 @@ class BookStore private constructor(private val context: Context) {
         } catch (e: SecurityException) { return SourceDeletion.DENIED
         } catch (e: Exception) { return SourceDeletion.CHANGED }
         if (hash(bytes) != id) return SourceDeletion.CHANGED
-        val ok = runCatching { DocumentsContract.deleteDocument(resolver, uri) }.getOrDefault(false)
+        val file = shared(uri)
+        val ok = if (file != null) file.delete() else runCatching { DocumentsContract.deleteDocument(resolver, uri) }.getOrDefault(false)
         return if (ok) SourceDeletion.DELETED else SourceDeletion.DENIED
     }
+
+    /** 扫描“下载”时得到的是普通文件。只认“下载”里的，别的路径一概不记、不删 */
+    private fun shared(uri: Uri): File? = uri.path?.takeIf { uri.scheme == "file" }?.let { File(it).canonicalFile }?.takeIf { it.path.startsWith(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS).canonicalPath + File.separator) }
 
     private fun hash(b: ByteArray) = hex(MessageDigest.getInstance("SHA-1").digest(b))
     private fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
