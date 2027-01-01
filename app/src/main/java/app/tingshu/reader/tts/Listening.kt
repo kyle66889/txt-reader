@@ -33,6 +33,9 @@ object Listening {
         private set
     var waiting = false
         private set
+    /** 等的时候在做什么 */
+    var note = ""
+        internal set
     /** 播不下去的原因，可能为空 */
     var reason = ""
         internal set

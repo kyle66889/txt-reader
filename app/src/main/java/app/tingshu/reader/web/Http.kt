@@ -108,6 +108,18 @@ object Http {
     }
     private fun uri(url: String) = URI(url.substringBefore(",").trim().let { if (it.startsWith("http", true)) it else "http://$it" })
 
+    /** 给用户看的原因 */
+    fun reason(e: Throwable): String = when (e) {
+        is RuleException, is HttpException -> e.message.orEmpty()
+        is java.net.UnknownHostException -> "网站打不开，可能已经关闭，也可能是手机没有网"
+        is java.net.SocketTimeoutException -> "网站太久没有响应"
+        is javax.net.ssl.SSLException -> "网站的安全证书有问题"
+        is java.net.SocketException -> "连接被断开"
+        // 我们自己写的提示是中文，系统的是英文
+        is IOException -> e.message?.takeIf { m -> m.any { it in '\u4e00'..'\u9fff' } } ?: "网络出错"
+        else -> "出错了"
+    }
+
     /** 让系统播放器带上和我们自己请求时一样的请求头 */
     fun playerHeaders(r: Request): Map<String, String> {
         val h = LinkedHashMap<String, String>()

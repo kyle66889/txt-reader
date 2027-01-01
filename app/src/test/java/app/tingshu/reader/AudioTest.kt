@@ -52,11 +52,15 @@ class AudioTest {
     /** 网址里的签名，每次打开一集都不同 */
     private val signs = java.util.concurrent.atomic.AtomicInteger()
     private var length = 600_000
+    /** 播放器准备好要多久；-1 表示一直没有响应 */
+    @Volatile private var ready = 200
+    /** 音频服务器要看来自哪里：null 谁都给，否则只给来源是它的 */
+    @Volatile private var only: String? = null
 
     @Before fun setUp() {
         Browser.init(app)
         ShadowTextToSpeech.addLanguageAvailability(Locale.SIMPLIFIED_CHINESE)
-        ShadowMediaPlayer.setMediaInfoProvider { ShadowMediaPlayer.MediaInfo(length, 200) }
+        ShadowMediaPlayer.setMediaInfoProvider { ShadowMediaPlayer.MediaInfo(length, ready) }
         thread(isDaemon = true) { while (!server.isClosed) runCatching { server.accept() }.getOrNull()?.let { s -> thread(isDaemon = true) { runCatching { s.use { serve(it) } } } } }
     }
     @After fun tearDown() { services.forEach { runCatching { it.destroy() } }; server.close(); ShadowTextToSpeech.reset() }
@@ -71,6 +75,7 @@ class AudioTest {
             path.startsWith("/s?") -> html("<div class='item'><a href='/book'>三体</a><i>主播甲</i><p>有声剧</p></div>")
             path == "/book" -> html("<ul>" + (1..30).joinToString("") { "<li><a href='/play/$it'>第${it}集</a></li>" } + "</ul>")
             path.startsWith("/play/") -> html("<audio id='a' src='/file/${path.substringAfterLast('/')}.mp3?sign=${signs.incrementAndGet()}'></audio>")
+            path.startsWith("/file/") && only != null && head.lines().none { it.equals("Referer: $only", true) } -> Triple(403, "text/plain", ByteArray(0))
             path.startsWith("/file/") -> Triple(200, "audio/mpeg", ByteArray(5_000) { 1 })
             path == "/login.mp3" -> html("请先登录")
             else -> Triple(404, "text/plain", ByteArray(0))
@@ -198,6 +203,8 @@ class AudioTest {
         val (_, _, nosy, broken) = pack()
         assertEquals("程序包用到了这里没有的功能（File）", why { SourceClient(nosy).search("x") }); assertEquals("程序包用到了这里没有的功能（ActivityThread）", why { SourceClient(nosy).info("$base/book", "", "", "", emptyMap()) })
         assertEquals("程序包出错：网页改版了", why { SourceClient(broken).search("x") })
+        Browser.engine = { q, _, _, _, _ -> Browser.Page(q.url, "") }
+        assertEquals("这一集没有取到音频。程序包没有给出网址；网页：里面没有播放器的网址", why { SourceClient(broken).audio(emptyMap(), emptyMap(), WebChapter("1", "$base/play/7", false), null) })
         // 它算不出音频时，换成用浏览器打开网页
         Browser.engine = { q, _, js, _, _ -> assertEquals(Browser.LISTEN, js); Browser.Page(q.url, "$base/file/7.mp3") }
         try { assertTrue(SourceClient(broken).audio(emptyMap(), emptyMap(), WebChapter("1", "$base/play/7", false), null).startsWith("$base/file/7.mp3")) } finally { Browser.engine = null }
@@ -270,6 +277,42 @@ class AudioTest {
         assertFalse(Listening.playing); assertTrue(Listening.active); val d = ShadowAlertDialog.getLatestAlertDialog(); assertTrue(shadowOf(d).message.toString().contains("进度已保存"))
         assertEquals(101_000, books.progress(id)!!.offset, 4_000); assertEquals(1, books.progress(id)!!.chapter)
         down = false; d.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick(); settle { playing(s, 1) }; pass(1); assertEquals(102_000, Listening.position, 5_000)
+    }
+
+    private fun message() = shadowOf(ShadowAlertDialog.getLatestAlertDialog()).message.toString()
+    private fun ListenService.fails() { val p = player(); shadowOf(p).invokeErrorListener(1, -2147483648); settle { player() !== p && player() != null || !Listening.playing } }
+
+    @Test fun triesOtherWaysWhenTheSoundDoesNotStart() {
+        val id = add(source("甲")); val b = books.open(id) as WebBook
+        // 服务器只给从自己网站来的：带上再试
+        only = "$base/"; assertEquals("http://ref/", b.track(0).headers["Referer"]); assertEquals("$base/", b.track(0, 1).headers["Referer"])
+        b.download(4, true) { false }; assertTrue("下载也一样", b.kept(4))
+        val a = Robolectric.buildActivity(AudioActivity::class.java, AudioActivity.intent(app, id, true)).setup().get(); val s = startService()
+        assertEquals("主播甲 · 来源：甲", a.findViewById<TextView>(R.id.author).text.toString())
+        // 播放器怎么都不行：整集下载下来放
+        ready = -1; settle { s.player() != null }; assertEquals("正在连接音频服务器…", a.findViewById<TextView>(R.id.chapter_count).text); assertTrue(url(s).startsWith("http")); s.fails(); assertTrue(url(s).startsWith("http"))
+        ready = 200; val p = s.player(); shadowOf(p).invokeErrorListener(1, -1); settle { playing(s, 0) }; assertTrue(url(s), url(s).startsWith("file:"))
+        // 怎么都不给：说明原因，不再让人干等
+        only = "nobody"; ready = -1; Listening.playAudio(app, id, 2, 0); startService(); settle { Listening.chapter == 2 && s.player() != null }
+        ShadowAlertDialog.reset(); shadowOf(s.player()).invokeErrorListener(1, -1); settle { !Listening.playing }
+        assertTrue(message(), message().startsWith("音频服务器（127.0.0.1）不肯给这一集：网站返回错误 403。\n\n书源：甲"))
+    }
+
+    @Test fun givesUpOnASilentServer() {
+        val id = add(source("甲")); ready = -1; val a = Robolectric.buildActivity(AudioActivity::class.java, AudioActivity.intent(app, id, true)).setup().get(); val s = startService()
+        settle { s.player() != null }; val first = s.player(); ShadowAlertDialog.reset(); pass(20); assertSame(first, s.player())
+        pass(7); settle { s.player() != null && s.player() !== first }
+        var n = 0; while (Listening.playing && n++ < 70) { pass(1); Thread.sleep(30) }
+        assertFalse(Listening.playing); assertTrue(n.toString(), n < 70); assertTrue(message(), "进度已保存" in message()); assertEquals("第 1 / 30 集", a.findViewById<TextView>(R.id.chapter_count).text)
+        // 一直卡在取网址时换一集，不用等它
+        ready = 200; Listening.playAudio(app, id, 1, 0); startService(); settle { playing(s, 1) }
+    }
+
+    @Test @Config(sdk = [35], qualifiers = "zh-rCN-w360dp-h780dp-xxhdpi", fontScale = 1.3f) fun playerPageFitsLargeText() {
+        val id = add(source("甲")); val a = Robolectric.buildActivity(AudioActivity::class.java, AudioActivity.intent(app, id)).setup().get()
+        repeat(6) { main.idle(); a.window.decorView.run { measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY)); layout(0, 0, width, height) } }; main.idle()
+        val scroll = a.findViewById<View>(R.id.scroll); val body = a.findViewById<View>(R.id.body); shot(a, "43-audio-large")
+        assertTrue("${body.height} ${scroll.height}", body.height <= scroll.height); assertTrue(a.findViewById<View>(R.id.chapter_count).bottom <= scroll.height)
     }
 
     @Test fun sharesTheSpeakerWithReadingAndCalls() {

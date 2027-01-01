@@ -45,7 +45,9 @@ class AudioActivity : Activity(), Listening.Listener {
         fun click(id: Int, f: () -> Unit) = findViewById<View>(id).setOnClickListener { f() }
         findViewById<CoverView>(R.id.cover).show(book.meta.title, book.meta.author, store.cover(book.meta.id))
         findViewById<TextView>(R.id.book_title).text = book.meta.title
-        findViewById<TextView>(R.id.author).text = book.meta.author
+        showSource()
+        val scroll = findViewById<View>(R.id.scroll)
+        for (v in listOf(scroll, findViewById(R.id.body))) v.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> scroll.post { fit() } }
         click(R.id.back) { finish() }
         findViewById<View>(R.id.source).visibility = if (book is WebBook) View.VISIBLE else View.INVISIBLE
         click(R.id.source) { switcher = SourceSwitcher(this, book as WebBook, { now() to 0 }) { c, _ -> switched(c) }.also { it.open() } }
@@ -66,6 +68,21 @@ class AudioActivity : Activity(), Listening.Listener {
         })
         if (state == null && intent.getBooleanExtra("play", false)) { if (!on) start(place.first, place.second) else if (!Listening.playing) Listening.toggle() }
         onListeningChanged()
+    }
+
+    /** 有声书常常没有作者；放不出来时也要知道是哪个书源 */
+    private fun showSource() {
+        val t = listOf(book.meta.author, (book as? WebBook)?.let { "来源：" + it.sourceName }.orEmpty()).filter { it.isNotEmpty() }.joinToString(" · ")
+        findViewById<TextView>(R.id.author).apply { text = t; visibility = if (t.isEmpty()) View.GONE else View.VISIBLE }
+    }
+
+    /** 屏幕矮或字体大时放不下，把封面缩小，不让下面的字被切掉 */
+    private fun fit() {
+        val over = findViewById<View>(R.id.body).height - findViewById<View>(R.id.scroll).height
+        val cover = findViewById<View>(R.id.cover)
+        val least = (84 * resources.displayMetrics.density).toInt()
+        if (over <= 0 || cover.width <= least) return
+        cover.layoutParams = cover.layoutParams.apply { width = (cover.width - over * 3 / 4 - 1).coerceAtLeast(least) }
     }
 
     private fun now() = if (on) Listening.chapter else place.first
@@ -89,6 +106,7 @@ class AudioActivity : Activity(), Listening.Listener {
         val playing = on && Listening.playing
         if (on) Listening.stop()
         book = store.open(book.meta.id) ?: return finish()
+        showSource()
         place = chapter to 0
         store.saveProgress(book.meta.id, chapter, 0, book.percent(chapter, 0f)) // 换的时候旧的还在播，可能又记了一次
         if (playing) main.post { start(chapter, 0) }
@@ -113,7 +131,7 @@ class AudioActivity : Activity(), Listening.Listener {
         if (on) place = Listening.chapter to Listening.position
         val (c, ms) = place
         findViewById<TextView>(R.id.chapter_title).text = book.chapters.getOrNull(c)?.title
-        findViewById<TextView>(R.id.chapter_count).text = if (on && Listening.playing && Listening.waiting) "正在加载…" else "第 ${c + 1} / ${book.chapters.size} 集"
+        findViewById<TextView>(R.id.chapter_count).text = if (on && Listening.playing && Listening.waiting) Listening.note.ifEmpty { "正在加载…" } else "第 ${c + 1} / ${book.chapters.size} 集"
         val length = if (on) Listening.duration else 0
         seek.isEnabled = length > 0
         if (!dragging) { seek.max = maxOf(1, length); seek.progress = if (length > 0) ms else 0; findViewById<TextView>(R.id.position).text = clock(ms) }
@@ -130,7 +148,7 @@ class AudioActivity : Activity(), Listening.Listener {
         if (isFinishing || isDestroyed) return
         val web = book is WebBook
         val b = AlertDialog.Builder(this).setTitle("播放中断了").setNegativeButton("关闭", null).setPositiveButton("重试") { _, _ -> if (on) { if (!Listening.playing) Listening.toggle() } else start(place.first, place.second) }
-        b.setMessage(if (web) (Listening.reason.ifEmpty { "网络不通，或者这个网站暂时打不开" }) + "。\n\n进度已保存。网络正常的话，可以换一个书源试试。" else "这个音频文件打不开，可能已经移动、删除，或者格式不支持。")
+        b.setMessage(if (web) (Listening.reason.ifEmpty { "网络不通，或者这个网站暂时打不开" }) + "。\n\n书源：${(book as WebBook).sourceName}\n进度已保存。网络正常的话，可以换一个书源试试。" else "这个音频文件打不开，可能已经移动、删除，或者格式不支持。")
         if (web) b.setNeutralButton("换源") { _, _ -> findViewById<View>(R.id.source).performClick() }
         b.show()
     }

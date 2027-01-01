@@ -12,13 +12,16 @@ class Track(val uri: Uri, val headers: Map<String, String> = emptyMap(), val rem
 
 /** 能放声音的书 */
 interface AudioBook {
-    /** 取这一集，可能要联网 */
-    fun track(index: Int): Track
+    /**
+     * 取这一集，可能要联网。[attempt] 是第几次：0 直接取；1 上次没放出来，先查清服务器肯不肯给；
+     * 2 播放器还是放不了，整集下载后再放。[stop] 返回 true 时放弃
+     */
+    fun track(index: Int, attempt: Int = 0, stop: () -> Boolean = { false }): Track
 }
 
 /** 手机里一个文件夹的音频。只记位置，不复制文件 */
 class LocalAudio(meta: BookMeta, chapters: List<Chapter>, private val uris: List<String>) : Book(meta, chapters, null), AudioBook {
-    override fun track(index: Int) = Track(Uri.parse(uris[index]))
+    override fun track(index: Int, attempt: Int, stop: () -> Boolean) = Track(Uri.parse(uris[index]))
     override fun percent(chapter: Int, fraction: Float) = ((chapter + fraction.coerceIn(0f, 1f)) / chapters.size.coerceAtLeast(1)).coerceIn(0f, 1f)
 }
 

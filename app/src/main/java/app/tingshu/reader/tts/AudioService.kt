@@ -10,6 +10,8 @@ import app.tingshu.reader.data.AudioBook
 import app.tingshu.reader.data.Book
 import app.tingshu.reader.data.Prefs
 import app.tingshu.reader.data.Track
+import app.tingshu.reader.web.Http
+import app.tingshu.reader.web.RuleException
 import app.tingshu.reader.web.WebBook
 import java.util.concurrent.Executors
 
@@ -38,6 +40,13 @@ class AudioService : ListenService("集") {
     /** 播放位置上一次变化的时间 */
     private var moved = 0L
     private var played = 0
+    /** 这一集已经放出过声音 */
+    private var heard = false
+    /** 正在取网址或下载的任务，以及播放器从什么时候开始连接 */
+    private var task: java.util.concurrent.Future<*>? = null
+    private var since = 0L
+    /** 上一次失败的原因 */
+    private var why = ""
     private var ticks = 0
 
     override val position: Long get() = at.toLong()
@@ -53,7 +62,7 @@ class AudioService : ListenService("集") {
         val from = i.getIntExtra("offset", 0)
         halt() // 先记下上一本听到哪里
         release()
-        book = null; chapter = ch; at = from; tries = 0; early = -1; played = 0
+        book = null; chapter = ch; at = from; tries = 0; early = -1; played = 0; heard = false; why = ""
         wantPlay = true
         loading = true
         Listening.audio(0, 0, true)
@@ -70,7 +79,7 @@ class AudioService : ListenService("集") {
         }
     }
 
-    override fun play() { if (!wantPlay) tries = 0; super.play() }
+    override fun play() { if (!wantPlay) { tries = 0; why = "" }; super.play() }
 
     override fun begin() {
         if (loading) return
@@ -91,13 +100,15 @@ class AudioService : ListenService("集") {
         val b = book ?: return
         val i = chapter
         val g = gen
+        val attempt = if (heard) 0 else tries.coerceAtMost(2)
         loading = true
+        Listening.note = when (attempt) { 0 -> if (b.meta.web) "正在取音频…" else "正在加载…"; 1 -> "没放出来，正在换办法…"; else -> "正在下载这一集，下完就放…" }
         keepAwake()
         publish()
         main.removeCallbacks(ticker); main.postDelayed(ticker, 1_000)
         main.postDelayed({
-            if (g == gen && !closed) io.execute {
-                val t = runCatching { (b as AudioBook).track(i) }
+            if (g == gen && !closed) task = io.submit {
+                val t = runCatching { (b as AudioBook).track(i, attempt) { g != gen || closed } }
                 main.post { if (g == gen && !closed) t.onSuccess { prepare(it, g) }.onFailure { broken(it) } }
             }
         }, wait)
@@ -105,6 +116,8 @@ class AudioService : ListenService("集") {
 
     private fun prepare(t: Track, g: Int) {
         remote = t.remote
+        since = SystemClock.elapsedRealtime()
+        if (remote) { Listening.note = "正在连接音频服务器…"; publish() }
         val p = MediaPlayer()
         player = p
         fun on(block: () -> Unit) { if (g == gen && player === p && !closed) block() }
@@ -128,7 +141,7 @@ class AudioService : ListenService("集") {
             false
         }
         p.setOnCompletionListener { on { completed() } }
-        p.setOnErrorListener { _, _, _ -> on { broken() }; true }
+        p.setOnErrorListener { _, what, extra -> on { broken(RuntimeException("手机的播放器放不了这个音频（$what, $extra）")) }; true }
         runCatching {
             if (t.remote) p.setDataSource(this, t.uri, t.headers) else p.setDataSource(this, t.uri)
             p.prepareAsync()
@@ -147,7 +160,9 @@ class AudioService : ListenService("集") {
         release()
         val b = book ?: return
         if (!b.meta.web) { stuck(Listening.Error.FAILED); return }
-        if (++tries > WAITS.size || e is app.tingshu.reader.web.RuleException) { stuck(Listening.Error.NETWORK, e?.message); return }
+        if (e != null) why = if (e.javaClass == RuntimeException::class.java) e.message.orEmpty() else Http.reason(e)
+        // 一次都没放出来过的，换三种办法都不行就不再等
+        if (++tries > (if (heard) WAITS.size else 2) || e is RuleException) { stuck(Listening.Error.NETWORK, why); return }
         if (wantPlay) load(WAITS[tries - 1]) else publish()
     }
 
@@ -162,12 +177,16 @@ class AudioService : ListenService("集") {
             main.postDelayed(this, 1_000)
             keepAwake()
             val p = player
-            if (p == null || !ready) return
+            if (p == null || !ready) {
+                // 有的服务器接了连接却一直不给数据，播放器自己不会放弃
+                if (p != null && book is WebBook && SystemClock.elapsedRealtime() - since > SILENT_MS) broken(java.io.IOException("音频服务器没有响应"))
+                return
+            }
             val now = runCatching { p.currentPosition }.getOrDefault(at)
             if (now != at) {
                 // 不能刚放出声音就清零，有的网址每次都只放几秒就断
                 if (++played % 30 == 0) { tries = 0; if (played == 30) ahead() }
-                at = now; moved = SystemClock.elapsedRealtime()
+                at = now; heard = true; moved = SystemClock.elapsedRealtime()
                 if (buffering) { buffering = false; publish() }
                 Listening.audio(at, Listening.duration, waiting)
                 if (++ticks % 10 == 0) save()
@@ -186,7 +205,7 @@ class AudioService : ListenService("集") {
         val b = book ?: return
         if (to >= b.chapters.size) { release(); at = Listening.duration; save(); shutdown(); return } // 全书放完
         chapter = to.coerceAtLeast(0); at = 0
-        tries = 0; early = -1; played = 0
+        tries = 0; early = -1; played = 0; heard = false; why = ""
         gen++
         Listening.audio(0, 0, wantPlay)
         if (wantPlay) { loading = false; load() } else { release(); publish() }
@@ -221,6 +240,7 @@ class AudioService : ListenService("集") {
 
     private fun release() {
         gen++
+        task?.cancel(true); task = null
         ready = false; loading = false; buffering = false
         player?.let { p -> player = null; runCatching { p.setOnCompletionListener(null); p.setOnErrorListener(null); p.release() } }
     }
@@ -251,5 +271,6 @@ class AudioService : ListenService("集") {
     private companion object {
         private val WAITS = longArrayOf(0, 3_000, 10_000, 30_000)
         private const val STUCK_MS = 30_000L
+        private const val SILENT_MS = 25_000L
     }
 }

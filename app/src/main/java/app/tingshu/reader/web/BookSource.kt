@@ -319,8 +319,20 @@ class SourceClient internal constructor(val source: BookSource, private val time
     fun audio(book: Map<String, Any?>, vars: Map<String, String>, c: WebChapter, next: String?): String {
         if (source.plugin != null) return Plugins.guard {
             // 它算不出来时，和别的有声书源一样，用浏览器打开网页等播放器
-            val link = runCatching { Extract.run(site!!, c.url, source.key) }.getOrElse { e -> if (c.vip || e is InterruptedException) throw e; null }
-            link ?: (if (c.vip) null else listen(c.url)) ?: throw RuleException(if (c.vip) "这是付费内容，请到原网站听" else "这一集没有取到音频")
+            val own = runCatching { Extract.run(site!!, c.url, source.key) }
+            own.getOrNull() ?: run {
+                val e = own.exceptionOrNull()?.let(Plugins::explain)
+                if (e is InterruptedException || e is OutOfMemoryError) throw e
+                if (c.vip) throw e ?: RuleException("这是付费内容，请到原网站听")
+                val page = runCatching { listen(c.url) }
+                page.getOrNull() ?: run {
+                    val p = page.exceptionOrNull()
+                    if (p is VerifyException || p is InterruptedException) throw p
+                    // 两边都只是网络不通，过一会儿可以再试；否则把原因说出来
+                    if (e is IOException && e !is HttpException && (p is IOException)) throw e
+                    throw RuleException("这一集没有取到音频。${e?.let { "程序包：" + Http.reason(it) } ?: "程序包没有给出网址"}；网页：${p?.let(Http::reason) ?: "里面没有播放器的网址"}")
+                }
+            }
         }
         val rule = source.content
         if (source.direct) {
@@ -337,6 +349,30 @@ class SourceClient internal constructor(val source: BookSource, private val time
         }, c.url)
         return found ?: (if (page && !c.vip && rule["webJs"] == null && rule["sourceRegex"] == null) listen(c.url) else null)
             ?: throw RuleException(if (c.vip) "这是付费内容，请到原网站听" else "这一集没有取到音频")
+    }
+
+    /**
+     * 播放器放不出来时用：看服务器肯不肯给声音。有的服务器要知道是从哪个网页来的，和浏览器一样带上再试。
+     * 返回能用的网址；都不行就说明原因
+     */
+    fun verify(url: String, page: String): String {
+        val why = probe(url) ?: return url
+        val r = Request.parse(url)
+        fun origin(u: String) = Regex("^https?://[^/?#]+", RegexOption.IGNORE_CASE).find(u)?.value?.plus("/")
+        for (from in listOfNotNull(origin(page), origin(source.base), page.takeIf { it.startsWith("http", true) }?.substringBefore(",{"), origin(r.url)).distinct()) {
+            val h = r.headers.filterKeys { !it.equals("Referer", true) } + ("Referer" to from)
+            val u = r.url + "," + JSONObject().put("headers", JSONObject(h))
+            if (probe(u) == null) return u
+        }
+        throw RuleException("音频服务器（${Rules.host(r.url)}）不肯给这一集：$why")
+    }
+
+    /** 只要开头两个字节。能给声音返回 null，不能就返回原因；网络不通照常抛出 */
+    private fun probe(url: String): String? {
+        val r = Request.parse(url, headers).let { it.with(mapOf("Range" to "bytes=0-1")) }.also { it.owner = source.key }
+        var type = ""
+        try { Http.fetch(r, timeout, true) { _, t -> type = t.lowercase() } } catch (e: HttpException) { return if (e.code == 416) null else e.message }
+        return if (type.startsWith("text/") && "mpegurl" !in type || "json" in type) "返回的不是音频" else null
     }
 
     /** 只看类型，不下载内容 */

@@ -132,10 +132,14 @@ class WebBook(meta: BookMeta, chapters: List<Chapter>, private val dir: File, pr
     }
 
     /** 有声书的一集：下载过就放本机的，没有就现取网址。网址常常很快失效，所以不存 */
-    override fun track(index: Int): Track {
+    override fun track(index: Int, attempt: Int, stop: () -> Boolean): Track {
         val (kept, seen) = sound(index)
+        if (attempt == 1 && kept.length() == 0L) seen.delete() // 刚才放的是它，可能下坏了
         for (f in listOf(kept, seen)) if (f.length() > 0) return Track(android.net.Uri.fromFile(f))
-        val (url, headers) = client.stream(address(index))
+        val found = address(index)
+        val link = if (attempt == 0) found else client.verify(found, url(index).orEmpty())
+        val (url, headers) = client.stream(link)
+        if (attempt >= 2 && !Media.isList(url)) { download(index, false, link, stop); if (seen.length() > 0) return Track(android.net.Uri.fromFile(seen)) }
         return Track(android.net.Uri.parse(url), headers, true)
     }
 
@@ -145,7 +149,9 @@ class WebBook(meta: BookMeta, chapters: List<Chapter>, private val dir: File, pr
     }
 
     /** 下载一集；[keep] 是用户要求缓存的，一直留着 */
-    fun download(index: Int, keep: Boolean, stop: () -> Boolean) {
+    fun download(index: Int, keep: Boolean, stop: () -> Boolean) = download(index, keep, null, stop)
+
+    private fun download(index: Int, keep: Boolean, link: String?, stop: () -> Boolean) {
         val (kept, seen) = sound(index)
         synchronized(locks.getOrPut(kept.path) { Any() }) {
             if (kept.length() > 0 || !keep && seen.length() > 0) return
@@ -153,7 +159,12 @@ class WebBook(meta: BookMeta, chapters: List<Chapter>, private val dir: File, pr
             to.parentFile!!.mkdirs()
             val t = File(to.path + ".new")
             try {
-                if (keep && seen.length() > 0) seen.copyTo(t, true) else client.download(address(index), t) { stop() || !dir.exists() }
+                if (keep && seen.length() > 0) seen.copyTo(t, true) else {
+                    fun get(u: String) = client.download(u, t) { stop() || !dir.exists() }
+                    val u = link ?: address(index)
+                    // 服务器不肯给时，查一下是不是要带上来自哪个网页
+                    try { get(u) } catch (e: HttpException) { if (link != null) throw e; get(client.verify(u, url(index).orEmpty())) }
+                }
                 if (t.length() < 1024) throw RuleException("下载到的不是音频")
                 if (!t.renameTo(to)) throw IOException("手机存储空间不足")
                 if (keep) seen.delete()
