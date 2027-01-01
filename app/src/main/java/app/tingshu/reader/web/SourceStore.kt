@@ -16,12 +16,14 @@ enum class SourceState(val label: String) { UNKNOWN("未检测"), OK("正常"), 
 class SourceRow(val key: String, val name: String, val group: String, val url: String, val state: SourceState, val note: String)
 
 /** 用户导入的书源。应用本身不带任何书源 */
-class SourceStore private constructor(context: Context) : SQLiteOpenHelper(context, "sources.db", null, 1) {
+class SourceStore private constructor(context: Context) : SQLiteOpenHelper(context, "sources.db", null, 2) {
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE source (key TEXT PRIMARY KEY, print TEXT, name TEXT, grp TEXT, url TEXT, updated INTEGER, state INTEGER DEFAULT 0, note TEXT DEFAULT '', json TEXT)")
+        db.execSQL("CREATE TABLE source (key TEXT PRIMARY KEY, print TEXT, name TEXT, grp TEXT, url TEXT, updated INTEGER, state INTEGER DEFAULT 0, note TEXT DEFAULT '', json TEXT, fails INTEGER DEFAULT 0, ms INTEGER DEFAULT 0)")
         db.execSQL("CREATE INDEX print ON source(print)")
     }
-    override fun onUpgrade(db: SQLiteDatabase, a: Int, b: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, a: Int, b: Int) {
+        if (a < 2) for (c in listOf("fails", "ms")) db.execSQL("ALTER TABLE source ADD COLUMN $c INTEGER DEFAULT 0")
+    }
 
     class Imported(val added: Int, val updated: Int, val duplicates: Int, val skipped: Map<String, Int>)
 
@@ -60,9 +62,23 @@ class SourceStore private constructor(context: Context) : SQLiteOpenHelper(conte
 
     fun get(key: String): BookSource? = readableDatabase.rawQuery("SELECT json FROM source WHERE key = ?", arrayOf(key)).use { if (it.moveToFirst()) BookSource(JSONObject(it.getString(0))) else null }
 
-    /** 搜索时用的书源：检测过打不开的不用，已知正常的排前面 */
-    fun searchable(): List<String> = readableDatabase.rawQuery("SELECT key FROM source WHERE state != ${SourceState.DEAD.ordinal} ORDER BY CASE state WHEN 1 THEN 0 WHEN 0 THEN 1 ELSE 2 END, rowid", null)
+    /** 搜索时用的书源：检测过打不开的不用；平时响应快的排前面，最近连不上的排最后 */
+    fun searchable(): List<String> = readableDatabase.rawQuery("SELECT key FROM source WHERE state != ${SourceState.DEAD.ordinal} ORDER BY MIN(fails, 3), CASE state WHEN 1 THEN 0 WHEN 0 THEN 1 ELSE 2 END, CASE ms WHEN 0 THEN 3000 ELSE ms END, rowid", null)
         .use { c -> ArrayList<String>().also { while (c.moveToNext()) it.add(c.getString(0)) } }
+
+    /** 连续两次以上连不上的 */
+    fun flaky(): Set<String> = readableDatabase.rawQuery("SELECT key FROM source WHERE fails >= 2", null).use { c -> HashSet<String>().also { while (c.moveToNext()) it.add(c.getString(0)) } }
+
+    /** 记下这次搜索里每个书源用了多久，-1 表示连不上 */
+    @Synchronized fun record(times: Map<String, Long>) {
+        if (times.values.none { it >= 0 }) return // 全都连不上，是手机没网
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for ((k, t) in times) if (t < 0) db.execSQL("UPDATE source SET fails = fails + 1 WHERE key = ?", arrayOf(k)) else db.execSQL("UPDATE source SET fails = 0, ms = ? WHERE key = ?", arrayOf(t.coerceAtLeast(1), k))
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
 
     @Synchronized fun delete(keys: Collection<String>) {
         val db = writableDatabase

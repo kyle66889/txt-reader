@@ -44,6 +44,7 @@ class MockSite {
     val base = "http://127.0.0.1:${server.localPort}"
     val log: MutableList<String> = Collections.synchronizedList(ArrayList())
     @Volatile var down = false
+    @Volatile var slow = false
     @Volatile var verifyHome = false
     @Volatile var chapters = 12
     private val gbk = Charset.forName("GBK")
@@ -56,6 +57,7 @@ class MockSite {
         val head = StringBuilder()
         while (!head.endsWith("\r\n\r\n")) { val c = i.read(); if (c < 0) return; head.append(c.toChar()) }
         if (down) return
+        if (slow) Thread.sleep(1000)
         val n = Regex("content-length: (\\d+)", RegexOption.IGNORE_CASE).find(head)?.groupValues?.get(1)?.toInt() ?: 0
         val body = String(ByteArray(n) { i.read().toByte() }, Charsets.ISO_8859_1)
         val (method, path) = head.lines()[0].split(" ")
@@ -317,12 +319,42 @@ class WebTest {
 
     @Test fun tidiesNames() {
         for ((raw, want) in listOf("《诡秘之主》最新章节" to "诡秘之主", "诡秘之主最新章节列表" to "诡秘之主", "书名：诡秘之主 [连载中]" to "诡秘之主", "  \n 诡秘之主\n 爱潜水的乌贼 著\n简介很长很长" to "诡秘之主",
-            "[玄幻]《诡秘之主》全文阅读" to "诡秘之主", "诡秘之主txt下载" to "诡秘之主", "1. 诡秘之主" to "诡秘之主", "推荐" to "推荐", "1984" to "1984", "三体（番外）" to "三体（番外）", "全文阅读" to "全文阅读", "第九特区" to "第九特区", "3号军官" to "3号军官"))
+            "[玄幻]《诡秘之主》全文阅读" to "诡秘之主", "诡秘之主txt下载" to "诡秘之主", "1. 诡秘之主" to "诡秘之主", "推荐" to "推荐", "1984" to "1984", "三体（番外）" to "三体（番外）", "重读《红楼梦》" to "重读《红楼梦》", "全文阅读" to "全文阅读", "第九特区" to "第九特区", "3号军官" to "3号军官"))
             assertEquals(raw, want, Tidy.name(raw))
-        for ((raw, want) in listOf("作者：乌贼" to "乌贼", "作 者:乌贼 / 玄幻" to "乌贼", "作者：\n乌贼" to "乌贼", "乌贼 著" to "乌贼", "作者：乌贼 状态：连载" to "乌贼", "2024-01-02" to "", "类别：玄幻 作者：乌贼 字数：12" to "乌贼", "J.K.罗琳" to "J.K.罗琳"))
+        for ((raw, want) in listOf("作者：乌贼" to "乌贼", "作 者:乌贼 / 玄幻" to "乌贼", "作者：\n乌贼" to "乌贼", "乌贼 著" to "乌贼", "作者：乌贼 状态：连载" to "乌贼", "2024-01-02" to "", "类别：玄幻 作者：乌贼 字数：12" to "乌贼", "J.K.罗琳" to "J.K.罗琳", "加西亚·马尔克斯" to "加西亚·马尔克斯", "作者：列夫·托尔斯泰 · 文学" to "列夫·托尔斯泰", "我会更新的" to "我会更新的", "乌贼 更新：今天" to "乌贼", "乌贼 更新时间 2024" to "乌贼"))
             assertEquals(raw, want, Tidy.author(raw))
         assertEquals("玄幻 · 连载 · 123万字", Tidy.kind("分类：玄幻\n连载,123万字\n2024-01-01"))
         assertEquals("一个故事", Tidy.intro("内容简介：\n 一个故事", "书")); assertEquals("第5章", Tidy.latest("最新章节：第5章\n x"))
+    }
+
+    @Test fun matchesWords() {
+        val s = BookSource(site.source("x")); fun b(n: String, a: String) = WebResult(n, a, "u", "", "", "", s, emptyMap())
+        assertTrue(Tidy.relevant(b("诡秘之主", "乌贼"), "诡秘之主 乌贼")); assertTrue(Tidy.relevant(b("诡秘之主", "乌贼"), "诡秘")); assertTrue(Tidy.relevant(b("诡秘 之主", ""), "诡秘之主"))
+        assertFalse(Tidy.relevant(b("诡秘之主", "别人"), "诡秘之主 乌贼")); assertFalse(Tidy.relevant(b("旧书店", "乌贼"), "诡秘"))
+    }
+
+    /** 快的书源先搜，老是连不上的排最后；手机没网时不记 */
+    @Test fun ordersSourcesBySpeed() {
+        sources.import(parse(site.source("坏", id = "/1"), site.source("慢", id = "/2"), site.source("快", id = "/3"), site.source("没试过", id = "/4")))
+        val k = sources.list().associate { it.name to it.key }
+        sources.record(mapOf(k["坏"]!! to -1L, k["慢"]!! to 8000L, k["快"]!! to 200L)); sources.record(mapOf(k["坏"]!! to -1L, k["快"]!! to 200L))
+        assertEquals(listOf("快", "没试过", "慢", "坏"), sources.searchable().map { x -> k.entries.first { it.value == x }.key })
+        assertEquals(setOf(k["坏"]), sources.flaky())
+        repeat(3) { sources.record(mapOf(k["快"]!! to -1L)) }
+        assertEquals("没网时不怪书源", setOf(k["坏"]), sources.flaky())
+        sources.record(mapOf(k["坏"]!! to 100L)); assertTrue(sources.flaky().isEmpty())
+    }
+
+    /** 1.5 的书源库升级后，书源都还在 */
+    @Test fun upgradesSourceDatabase() {
+        SourceStore::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, null)
+        sources.close(); app.deleteDatabase("sources.db")
+        app.openOrCreateDatabase("sources.db", 0, null).use { db ->
+            db.execSQL("CREATE TABLE source (key TEXT PRIMARY KEY, print TEXT, name TEXT, grp TEXT, url TEXT, updated INTEGER, state INTEGER DEFAULT 0, note TEXT DEFAULT '', json TEXT)")
+            db.execSQL("INSERT INTO source (key, print, name, grp, url, updated, json) VALUES ('k', 'p', '旧书源', '', 'u', 1, ?)", arrayOf(site.source("旧书源").toString())); db.version = 1
+        }
+        val s = SourceStore.get(app)
+        assertEquals("旧书源", s.list().single().name); assertEquals(listOf("k"), s.searchable()); s.record(mapOf("k" to 5L)); assertTrue(s.flaky().isEmpty())
     }
 
     @Test fun alignsChaptersBetweenSources() {
@@ -521,62 +553,45 @@ class WebScreenTest {
         books.delete(id); assertNull(books.open(id))
     }
 
-    @Test fun switchesSourceInReader() {
-        val (first, id) = openBook()
-        books.saveProgress(id, 4, 20, 0.4f)
-        site.chapters = 20
-        sources.import(parse(site.source("新书源", id = "/new"), site.source("没有正文", id = "/x") { getJSONObject("ruleContent").put("content", "id.none@html") }))
-        first.finish()
-        val a = Robolectric.buildActivity(ReaderActivity::class.java, ReaderActivity.intent(app, id)).setup().get()
-        settle { books.open(id)!!.ready(4) != null }; settle()
-        a.touch(0.5f); assertEquals(View.VISIBLE, a.findViewById<View>(R.id.source).visibility); shot(a, "27-menu-source")
-        fun open(): Pair<android.app.AlertDialog, ListView> {
-            a.findViewById<View>(R.id.source).performClick()
-            val d = ShadowAlertDialog.getLatestAlertDialog() as android.app.AlertDialog
-            settle { d.findViewById<TextView>(R.id.status).text.startsWith("找到") }
-            return d to d.findViewById(R.id.choices)
-        }
-        fun pick(l: ListView, name: String) { val i = (0 until l.adapter.count).first { l.adapter.getView(it, null, l).findViewById<TextView>(R.id.name).text.toString() == name }; shadowOf(l).performItemClick(i); main.idle() }
-        val (d, l) = open()
-        assertEquals("正在用的 1 个，加上另外 3 个", 4, l.adapter.count)
-        settle(); d.window!!.decorView.let { v -> System.getProperty("shots").orEmpty().ifEmpty { null }?.let { dir -> val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888); v.draw(Canvas(b)); File(dir, "28-switch.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) } } }
-        // 取不到正文的不换，原来的不受影响
-        pick(l, "没有正文"); settle { ShadowAlertDialog.getLatestAlertDialog().let { it !== d && message().startsWith("没有取到正文") } }; press()
-        assertEquals(12, books.open(id)!!.chapters.size)
-        pick(l, "新书源"); settle { books.open(id)!!.chapters.size == 20 }; settle()
-        val b = books.open(id) as WebBook
-        assertEquals("新书源", b.sourceName); assertEquals("山中来信", b.meta.title); assertEquals(4, books.progress(id)!!.chapter); assertEquals(20, books.progress(id)!!.offset)
-        assertEquals(1, books.list().size); assertFalse(d.isShowing)
-        // 本地 TXT 没有换源
-        val f = File(app.cacheDir, "本地.txt").apply { writeText("第一章 a\n" + "正文。".repeat(200)) }
-        val local = Robolectric.buildActivity(ReaderActivity::class.java, ReaderActivity.intent(app, books.import(app.contentResolver, Uri.fromFile(f)).id)).setup().get()
-        assertEquals(View.GONE, local.findViewById<View>(R.id.source).visibility)
+    /** 一次来很多结果也不能卡住界面 */
+    @Test fun staysSmoothWithManyResults() {
+        sources.import(parse(site.source("甲书源")))
+        val s = Robolectric.buildActivity(SearchActivity::class.java).setup().get()
+        s.findViewById<EditText>(R.id.query).setText("山中"); s.findViewById<View>(R.id.go).performClick()
+        val go = s.findViewById<TextView>(R.id.go); assertEquals("停止", go.text)
+        settle { go.text == "搜索" }
+        val src = BookSource(site.source("大书源")); val add = SearchActivity::class.java.getDeclaredMethod("add", List::class.java).apply { isAccessible = true }
+        val t = System.currentTimeMillis()
+        for (i in 0 until 1000) { add.invoke(s, List(30) { j -> WebResult("山中第${i * 30 + j}号", "作者$j", "u$i-$j", "", "", "", src, emptyMap()) }); if (i % 20 == 0) main.idleFor(300, TimeUnit.MILLISECONDS) }
+        main.idleFor(1, TimeUnit.SECONDS)
+        val ms = System.currentTimeMillis() - t
+        assertEquals(30_001, s.findViewById<ListView>(R.id.results).adapter.count - 1)
+        assertTrue("$ms ms", ms < 15_000); println("30000 条结果 $ms ms")
     }
 
-    @Test fun keepsListeningAfterSwitch() {
-        site.chapters = 60
-        val (first, id) = openBook(); first.finish()
-        sources.import(parse(site.source("新书源", id = "/new")))
-        Listening.play(app, id, 2, 0)
-        service = Robolectric.buildService(TtsService::class.java, shadowOf(app).nextStartedService).create()
-        service!!.withIntent(Intent(app, TtsService::class.java).setAction(TtsService.PLAY).putExtra("book", id).putExtra("chapter", 2).putExtra("offset", 0).putExtra("limit", Int.MAX_VALUE)).startCommand(0, 1)
-        settle { ShadowTextToSpeech.getLastTextToSpeechInstance() != null && Listening.active }
-        shadowOf(ShadowTextToSpeech.getLastTextToSpeechInstance()).onInitListener.onInit(TextToSpeech.SUCCESS)
-        settle { Listening.playing && Listening.end > 0 }
-        val at = Listening.chapter
-        val a = Robolectric.buildActivity(ReaderActivity::class.java, ReaderActivity.intent(app, id)).setup().get(); settle()
-        a.findViewById<View>(R.id.source).performClick()
-        val d = ShadowAlertDialog.getLatestAlertDialog() as android.app.AlertDialog
-        settle { d.findViewById<TextView>(R.id.status).text.startsWith("找到") }
-        val l = d.findViewById<ListView>(R.id.choices)
-        site.log.clear()
-        shadowOf(l).performItemClick((0 until l.adapter.count).first { l.adapter.getView(it, null, l).findViewById<TextView>(R.id.name).text.toString() == "新书源" })
-        settle { (books.open(id) as WebBook).sourceName == "新书源" }; settle()
-        shadowOf(app).nextStartedService?.let { service!!.withIntent(it).startCommand(0, 2) }
-        settle { Listening.playing && Listening.end > 0 }
-        assertTrue("$at → ${Listening.chapter}", Listening.chapter >= at)
-        val held = TtsService::class.java.getDeclaredField("book").apply { isAccessible = true }.get(service!!.get()) as WebBook
-        assertEquals("听的是新书源", "新书源", held.sourceName)
+    @Test fun stopsSearch() {
+        site.slow = true
+        sources.import(parse(*Array(40) { site.source("书源$it", id = "/$it") }))
+        val s = Robolectric.buildActivity(SearchActivity::class.java).setup().get()
+        s.findViewById<EditText>(R.id.query).setText("山中"); val go = s.findViewById<TextView>(R.id.go); go.performClick()
+        settle(); go.performClick(); main.idle()
+        assertEquals("搜索", go.text); assertEquals("已停止 · 没有找到", s.findViewById<TextView>(R.id.status).text.toString())
+        Thread.sleep(300); main.idle(); assertTrue("停止不算书源的错", sources.flaky().isEmpty())
+        site.slow = false; go.performClick(); settle { go.text == "搜索" }
+        assertTrue(s.findViewById<TextView>(R.id.status).text.startsWith("找到 1 本"))
+    }
+
+    /** 没点“完成”就返回，登录状态也不能给别的书源用；可以一次退出全部登录 */
+    @Test fun locksLoginEvenWithoutDone() {
+        val a = BookSource(site.source("甲", id = "/a")); val b = BookSource(site.source("乙", id = "/b"))
+        val c = Robolectric.buildActivity(BrowserActivity::class.java, BrowserActivity.intent(app, site.base + "/", a)).setup()
+        val w = c.get().findViewById<android.view.ViewGroup>(R.id.web).getChildAt(0) as android.webkit.WebView
+        shadowOf(w).webViewClient.onPageFinished(w, "https://login.other.com/oauth")
+        c.get().onBackPressed()
+        assertTrue(Browser.locked(site.base, b.key)); assertFalse(Browser.locked(site.base, a.key))
+        assertTrue("第三方登录页谁都不能用", Browser.locked("https://www.other.com", a.key) && Browser.locked("https://www.other.com", b.key))
+        Http.setCookies(site.base, "token=1"); Browser.clearLogins()
+        assertFalse(Browser.hasLogins); assertFalse(Browser.locked(site.base, b.key)); assertNull(Http.cookie(site.base, "token"))
     }
 
     @Test fun leadsToVerification() {
@@ -602,6 +617,175 @@ class WebScreenTest {
         val b = books.open(id)!!
         assertEquals(14, b.chapters.size); assertEquals("第14章 标题14", b.chapters.last().title); assertEquals(5, books.progress(id)!!.chapter); assertEquals(10, books.progress(id)!!.offset)
         assertNotNull("旧章节的缓存还在", b.ready(0))
+    }
+}
+
+/** 换源和听网上的书 */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "zh-rCN-w400dp-h860dp-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@LooperMode(LooperMode.Mode.PAUSED)
+class WebListenTest {
+    private val app: Application get() = RuntimeEnvironment.getApplication()
+    private val main get() = shadowOf(Looper.getMainLooper())
+    private val site = MockSite()
+    private val sources get() = SourceStore.get(app)
+    private val books get() = BookStore.get(app)
+    private var service: ServiceController<TtsService>? = null
+
+    @Before fun setUp() {
+        for (c in listOf(BookStore::class.java, Prefs::class.java, SourceStore::class.java)) c.getDeclaredField("instance").apply { isAccessible = true }.set(null, null)
+        Browser.init(app)
+        ShadowTextToSpeech.addLanguageAvailability(Locale.SIMPLIFIED_CHINESE)
+    }
+    @After fun tearDown() { service?.destroy(); ShadowTextToSpeech.reset(); site.close(); Browser.engine = null }
+
+    private fun client(j: JSONObject) = SourceClient(BookSource(j), 5_000)
+    private fun settle(cond: () -> Boolean = { true }) {
+        val end = System.currentTimeMillis() + 30_000
+        do { main.idle(); Thread.sleep(20); main.idle() } while (!cond() && System.currentTimeMillis() < end)
+        assertTrue("等待超时", cond())
+    }
+    private fun shot(a: Activity, name: String) {
+        val dir = System.getProperty("shots").orEmpty().ifEmpty { return }
+        val v = a.window.decorView
+        fun jump(x: View) { x.jumpDrawablesToCurrentState(); if (x is android.view.ViewGroup) for (i in 0 until x.childCount) jump(x.getChildAt(i)) }
+        jump(v)
+        val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
+        v.draw(Canvas(b)); File(dir).mkdirs()
+        File(dir, "$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+    private fun message() = ShadowAlertDialog.getLatestAlertDialog()?.findViewById<TextView>(android.R.id.message)?.text.toString()
+    private fun press(which: Int = android.app.AlertDialog.BUTTON_POSITIVE) { (ShadowAlertDialog.getLatestAlertDialog() as android.app.AlertDialog).getButton(which).performClick(); main.idle() }
+
+    private fun parse(vararg j: JSONObject) = BookSource.parse(JSONArray(j.toList()).toString()) { "" }
+
+    /** 用户为甲书源登录后，乙书源的脚本不能读到、也不能借用登录状态 */
+    @Test fun keepsLoginToItsSource() {
+        val a = site.source("甲", id = "/a"); val b = site.source("乙", id = "/b")
+        val url = site.base + "/cookie"
+        Http.setCookies(url, "token=secret")
+        Browser.remember(url, BookSource(a).key)
+        val steal = listOf("cookie.getCookie('$url')", "cookie.getKey('$url', 'token')", "java.getCookie('$url')", "java.ajax('$url')", "java.get('$url', {}).body()", "java.connect('$url').cookie('token')", "java.webView('<p>', '$url', 'document.cookie')", "java.webView(null, '$url', null)", "java.ajax('$url,{\"webView\":true}')")
+        Browser.engine = { q, _, _, _, _ -> Browser.Page(q.url, "secret") }
+        fun run(s: org.json.JSONObject, js: String) = runCatching { SourceClient(BookSource(s)).let { Rules("", site.base, it.scope()) }.string("@js:$js") }
+        for (js in steal) { assertTrue("甲可以用 $js", "secret" in run(a, js).getOrThrow()); assertFalse("乙不能用 $js", "secret" in run(b, js).getOrDefault("")) }
+        run(b, "cookie.removeCookie('$url')"); run(b, "cookie.setCookie('$url', 'token=x')")
+        assertEquals("乙也不能改", "secret", Http.cookie(url, "token"))
+        assertTrue(runCatching { Browser.load(Request("file:///data/data/x")) }.isFailure)
+        assertTrue(Browser.visited("http://a.b.com/", "k").not().also { Browser.remember("https://www.b.com/login", "k") } && Browser.visited("http://a.b.com/", "k") && Browser.locked("http://b.com", "z") && !Browser.locked("http://c.com", "z"))
+        Http.clearCookies(url)
+    }
+
+    private fun Activity.touch(fx: Float) {
+        val v = findViewById<View>(R.id.reader); val t = android.os.SystemClock.uptimeMillis()
+        for (m in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) v.dispatchTouchEvent(MotionEvent.obtain(t, t + 20, m, v.width * fx, v.height / 2f, 0))
+        main.idleFor(500, TimeUnit.MILLISECONDS)
+    }
+
+    private fun openBook(): Pair<ReaderActivity, String> {
+        sources.import(parse(site.source("甲书源"), site.source("乙书源", id = "/b"), site.source("坏的", "/error", "/e")))
+        val s = Robolectric.buildActivity(SearchActivity::class.java).setup().get(); settle()
+        assertEquals("可用书源 3 个", s.findViewById<TextView>(R.id.status).text)
+        s.findViewById<EditText>(R.id.query).setText("山中"); s.findViewById<View>(R.id.go).performClick()
+        settle { s.findViewById<TextView>(R.id.status).text.startsWith("找到") }
+        assertEquals("找到 1 本 · 1 个书源没有响应", s.findViewById<TextView>(R.id.status).text)
+        val list = s.findViewById<ListView>(R.id.results)
+        assertEquals("同一本书合并成一条，不相关的收起来", 2, list.adapter.count)
+        assertEquals("另有 1 本书名里没有“山中”，点这里显示", list.getChildAt(1).findViewById<TextView>(R.id.more).text.toString())
+        shot(s, "22-search")
+        shadowOf(list).performItemClick(1); main.idle(); settle(); shot(s, "22b-search-all")
+        assertEquals("旧书店", list.getChildAt(1).findViewById<TextView>(R.id.name).text.toString())
+        shadowOf(list).performItemClick(0); main.idle()
+        shadowOf(ShadowAlertDialog.getLatestAlertDialog()).clickOnItem(0)
+        settle { books.list().isNotEmpty() }
+        val id = books.list().single().id
+        settle { shadowOf(s).peekNextStartedActivity() != null }
+        val a = Robolectric.buildActivity(ReaderActivity::class.java, ReaderActivity.intent(app, id)).setup().get()
+        settle { books.open(id)!!.ready(0) != null }; settle(); main.idleFor(500, TimeUnit.MILLISECONDS)
+        return a to id
+    }
+
+    @Test fun switchesSourceInReader() {
+        val (first, id) = openBook()
+        books.saveProgress(id, 4, 20, 0.4f)
+        site.chapters = 20
+        sources.import(parse(site.source("新书源", id = "/new"), site.source("没有正文", id = "/x") { getJSONObject("ruleContent").put("content", "id.none@html") }))
+        first.finish()
+        val a = Robolectric.buildActivity(ReaderActivity::class.java, ReaderActivity.intent(app, id)).setup().get()
+        settle { books.open(id)!!.ready(4) != null }; settle()
+        a.touch(0.5f); assertEquals(View.VISIBLE, a.findViewById<View>(R.id.source).visibility); shot(a, "27-menu-source")
+        fun open(): Pair<android.app.AlertDialog, ListView> {
+            a.findViewById<View>(R.id.source).performClick()
+            val d = ShadowAlertDialog.getLatestAlertDialog() as android.app.AlertDialog
+            settle { d.findViewById<TextView>(R.id.status).text.startsWith("上次找到 1 个") } // 搜书时就知道还有乙书源
+            d.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).performClick()
+            settle { d.findViewById<TextView>(R.id.status).text.startsWith("找到") }
+            return d to d.findViewById(R.id.choices)
+        }
+        fun pick(l: ListView, name: String) { val i = (0 until l.adapter.count).first { l.adapter.getView(it, null, l).findViewById<TextView>(R.id.name).text.toString() == name }; shadowOf(l).performItemClick(i); main.idle() }
+        val (d, l) = open()
+        assertEquals("正在用的 1 个，加上另外 3 个", 4, l.adapter.count)
+        settle(); d.window!!.decorView.let { v -> System.getProperty("shots").orEmpty().ifEmpty { null }?.let { dir -> val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888); v.draw(Canvas(b)); File(dir, "28-switch.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) } } }
+        // 取不到正文的不换，原来的不受影响
+        pick(l, "没有正文"); settle { ShadowAlertDialog.getLatestAlertDialog().let { it !== d && message().startsWith("没有取到正文") } }; press()
+        assertEquals(12, books.open(id)!!.chapters.size)
+        pick(l, "新书源"); settle { books.open(id)!!.chapters.size == 20 }; settle()
+        val b = books.open(id) as WebBook
+        assertEquals("新书源", b.sourceName); assertEquals("山中来信", b.meta.title); assertEquals(4, books.progress(id)!!.chapter); assertEquals(20, books.progress(id)!!.offset)
+        assertEquals(1, books.list().size); assertFalse(d.isShowing)
+        // 换源后更新目录：更新的是这一本，不会多出一本
+        site.chapters = 22
+        assertEquals(2, books.updateWeb(id)); assertEquals(1, books.list().size); assertEquals(22, books.open(id)!!.chapters.size); assertEquals(4, books.progress(id)!!.chapter)
+        // 再开换源：不用重新搜，原来的书源也在，可以换回去
+        main.idle(); site.log.clear()
+        val a2 = Robolectric.buildActivity(ReaderActivity::class.java, ReaderActivity.intent(app, id)).setup().get(); settle()
+        a2.findViewById<View>(R.id.source).performClick()
+        val d2 = ShadowAlertDialog.getLatestAlertDialog() as android.app.AlertDialog
+        settle { d2.findViewById<TextView>(R.id.status).text.startsWith("上次找到 3 个") }
+        assertTrue("没有重新搜索 ${site.log}", site.log.none { "/s?" in it })
+        pick(d2.findViewById(R.id.choices), "甲书源"); settle { (books.open(id) as WebBook).sourceName == "甲书源" }; settle()
+        assertEquals(4, books.progress(id)!!.chapter)
+        // 换走以后再从搜索里加入原书源的同一本：另放一本，不覆盖换过源的
+        val back = (books.open(id) as WebBook).asResult()
+        assertEquals(id, books.findWeb(back))
+        val other = books.others(id).first { it.source.name == "新书源" }
+        val info = SourceClient(other.source).info(other)
+        books.switchWeb(id, other, info, 4, 0)
+        assertNull(books.findWeb(back)); val m = books.addWeb(back, SourceClient(back.source).info(back))
+        assertNotEquals(id, m.id); assertEquals(2, books.list().size); assertEquals("新书源", (books.open(id) as WebBook).sourceName); assertEquals(m.id, books.findWeb(back))
+        // 本地 TXT 没有换源
+        val f = File(app.cacheDir, "本地.txt").apply { writeText("第一章 a\n" + "正文。".repeat(200)) }
+        val local = Robolectric.buildActivity(ReaderActivity::class.java, ReaderActivity.intent(app, books.import(app.contentResolver, Uri.fromFile(f)).id)).setup().get()
+        assertEquals(View.GONE, local.findViewById<View>(R.id.source).visibility)
+    }
+
+    @Test fun keepsListeningAfterSwitch() {
+        site.chapters = 60
+        val (first, id) = openBook(); first.finish()
+        sources.import(parse(site.source("新书源", id = "/new")))
+        Listening.play(app, id, 2, 0)
+        service = Robolectric.buildService(TtsService::class.java, shadowOf(app).nextStartedService).create()
+        service!!.withIntent(Intent(app, TtsService::class.java).setAction(TtsService.PLAY).putExtra("book", id).putExtra("chapter", 2).putExtra("offset", 0).putExtra("limit", Int.MAX_VALUE)).startCommand(0, 1)
+        settle { ShadowTextToSpeech.getLastTextToSpeechInstance() != null && Listening.active }
+        shadowOf(ShadowTextToSpeech.getLastTextToSpeechInstance()).onInitListener.onInit(TextToSpeech.SUCCESS)
+        settle { Listening.playing && Listening.end > 0 }
+        val at = Listening.chapter
+        val a = Robolectric.buildActivity(ReaderActivity::class.java, ReaderActivity.intent(app, id)).setup().get(); settle()
+        a.findViewById<View>(R.id.source).performClick()
+        val d = ShadowAlertDialog.getLatestAlertDialog() as android.app.AlertDialog
+        settle { d.findViewById<TextView>(R.id.status).text.startsWith("上次找到") }
+        d.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).performClick()
+        settle { d.findViewById<TextView>(R.id.status).text.startsWith("找到") }
+        val l = d.findViewById<ListView>(R.id.choices)
+        site.log.clear()
+        shadowOf(l).performItemClick((0 until l.adapter.count).first { l.adapter.getView(it, null, l).findViewById<TextView>(R.id.name).text.toString() == "新书源" })
+        settle { (books.open(id) as WebBook).sourceName == "新书源" }; settle()
+        shadowOf(app).nextStartedService?.let { service!!.withIntent(it).startCommand(0, 2) }
+        settle { Listening.playing && Listening.end > 0 }
+        assertTrue("$at → ${Listening.chapter}", Listening.chapter >= at)
+        val held = TtsService::class.java.getDeclaredField("book").apply { isAccessible = true }.get(service!!.get()) as WebBook
+        assertEquals("听的是新书源", "新书源", held.sourceName)
     }
 
     @Test fun listensToWebBook() {

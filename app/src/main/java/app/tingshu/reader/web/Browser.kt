@@ -65,10 +65,24 @@ object Browser {
     /** 用户在应用内浏览器里为书源 [owner] 打开过这个网站：以后这个书源请求它时带上那里的 cookie */
     fun remember(url: String, owner: String) {
         if (site(url).isEmpty()) return
-        trusted.add(entry(url, owner))
-        app?.let { prefs(it).edit().putStringSet("hosts", synchronized(trusted) { HashSet(trusted) }).apply() }
+        keep(url, owner)
         copyCookies(url)
         runCatching { CookieManager.getInstance().flush() }
+    }
+
+    /** 用户一打开网站就先锁上，中途退出也不会让别的书源用到登录状态 */
+    fun keep(url: String, owner: String) { if (site(url).isNotEmpty() && trusted.add(entry(url, owner))) save() }
+    private fun save() { app?.let { prefs(it).edit().putStringSet("hosts", synchronized(trusted) { HashSet(trusted) }).apply() } }
+
+    /** 中途经过的第三方登录页：哪个书源都不能用 */
+    const val NOBODY = "-"
+
+    val hasLogins get() = trusted.isNotEmpty()
+    /** 退出所有网站的登录 */
+    fun clearLogins() {
+        runCatching { CookieManager.getInstance().run { removeAllCookies(null); flush() }; WebStorage.getInstance().deleteAllData() }
+        Http.clearAllCookies()
+        trusted.clear(); seeded.clear(); save()
     }
 
     /** 应用重启后第一次访问登录过的网站时，把保存的 cookie 取回来 */

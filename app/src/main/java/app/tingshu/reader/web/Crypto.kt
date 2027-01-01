@@ -25,7 +25,7 @@ internal object Crypto {
     fun unhex(s: String): ByteArray = s.trim().let { t -> ByteArray(t.length / 2) { t.substring(it * 2, it * 2 + 2).toIntOrNull(16)?.toByte() ?: throw RuleException("不是十六进制内容") } }
     fun base64(b: ByteArray): String = Base64.encodeToString(b, Base64.NO_WRAP)
     fun unbase64(s: String): ByteArray = try { Base64.decode(s.trim(), if ('-' in s || '_' in s) Base64.URL_SAFE else Base64.DEFAULT) } catch (e: IllegalArgumentException) { throw RuleException("不是 Base64 内容") }
-    fun digest(data: Any?, name: String): ByteArray = MessageDigest.getInstance(name).digest(bytes(data))
+    fun digest(data: Any?, name: String): ByteArray = MessageDigest.getInstance(name.replace(Regex("^SHA(?=\\d)", RegexOption.IGNORE_CASE), "SHA-")).digest(bytes(data))
     fun hmac(data: Any?, name: String, key: Any?): ByteArray {
         val n = name.replace("-", "").let { if (it.startsWith("Hmac", true)) "Hmac" + it.substring(4).uppercase() else "Hmac" + it.uppercase() }
         return Mac.getInstance(n).run { init(SecretKeySpec(bytes(key), n)); doFinal(bytes(data)) }

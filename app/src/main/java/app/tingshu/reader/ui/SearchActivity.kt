@@ -24,17 +24,19 @@ import java.util.concurrent.Future
 /** 用导入的书源在网上搜书 */
 class SearchActivity : Activity() {
     /** 书名和作者都相同的，合并成一条，点开再选书源 */
-    private class Hit(val first: WebResult, val key: String) { val all = arrayListOf(first); var author = first.author }
+    private class Hit(val first: WebResult, val key: String) { val all = arrayListOf(first); var author = first.author; var good = false; var rank = 0 }
 
     private val main = Handler(Looper.getMainLooper())
-    private val hits = LinkedHashMap<String, Hit>()
+    private val hits = ArrayList<Hit>()
+    private val byName = HashMap<String, ArrayList<Hit>>()
+    private var stale = false
     private var shown: List<Hit> = emptyList()
     private var word = ""
     /** 书名、作者都对不上的，先收起来 */
     private var rest: List<Hit> = emptyList()
     private var showAll = false
     private var searching: SourceSearch? = null
-    private val io = Executors.newSingleThreadExecutor()
+    private val io = Executors.newCachedThreadPool()
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -46,14 +48,14 @@ class SearchActivity : Activity() {
         setDarkBars(resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
         findViewById<View>(R.id.back).setOnClickListener { finish() }
         findViewById<View>(R.id.sources).setOnClickListener { startActivity(Intent(this, SourcesActivity::class.java)) }
-        findViewById<View>(R.id.go).setOnClickListener { search() }
+        findViewById<View>(R.id.go).setOnClickListener { searching?.takeIf { !it.finished }?.stop() ?: search() }
         findViewById<View>(R.id.status).setOnClickListener { unlock() }
         findViewById<EditText>(R.id.query).setOnEditorActionListener { _, id, _ -> if (id == EditorInfo.IME_ACTION_SEARCH) search(); true }
         findViewById<ListView>(R.id.results).apply { adapter = this@SearchActivity.adapter; setOnItemClickListener { _, _, i, _ -> rows.getOrNull(i)?.let { h -> choose(h) } ?: run { showAll = true; this@SearchActivity.adapter.notifyDataSetChanged() } } }
     }
 
     override fun onResume() { super.onResume(); if (word.isEmpty()) idle() }
-    override fun onDestroy() { searching?.cancel(); io.shutdownNow(); super.onDestroy() }
+    override fun onDestroy() { searching?.cancel(); main.removeCallbacksAndMessages(null); io.shutdownNow(); super.onDestroy() }
 
     private fun status(s: String) { findViewById<TextView>(R.id.status).text = s }
 
@@ -73,13 +75,18 @@ class SearchActivity : Activity() {
         q.clearFocus()
         searching?.cancel()
         word = key
-        hits.clear(); shown = emptyList(); showAll = false; refresh()
+        hits.clear(); byName.clear(); shown = emptyList(); showAll = false; refresh()
+        findViewById<ListView>(R.id.results).setSelection(0)
+        findViewById<TextView>(R.id.go).text = "停止"
         status("正在搜索 0/${sources.size}")
         searching = SourceSearch(store, sources, key) { found, p ->
             if (found.isNotEmpty()) add(found)
+            if (p.finished) { main.removeCallbacks(redraw); redraw.run(); findViewById<TextView>(R.id.go).text = "搜索" }
             val n = shown.size
+            val done = if (p.stopped) "已停止 · " else ""
             status(if (!p.finished) "正在搜索 ${p.done}/${p.total} · 找到 $n 本"
-                else if (hits.isEmpty()) (if (p.failed == p.done) "书源都没有响应，请检查网络或书源" else "没有找到") else "找到 $n 本" + (if (p.silent > 0) " · ${p.silent} 个书源没有响应" else "") + if (p.locked.isNotEmpty()) " · ${p.locked.size} 个要验证，点这里" else "")
+                else if (hits.isEmpty() && p.locked.isEmpty()) done + (if (p.failed == p.done && !p.stopped) "书源都没有响应，请检查网络或书源" else "没有找到")
+                else done + "找到 $n 本" + (if (p.silent > 0) " · ${p.silent} 个书源没有响应" else "") + if (p.locked.isNotEmpty()) " · ${p.locked.size} 个要验证，点这里" else "")
         }.start()
     }
 
@@ -96,24 +103,30 @@ class SearchActivity : Activity() {
     override fun onActivityResult(q: Int, r: Int, d: Intent?) { @Suppress("DEPRECATION") super.onActivityResult(q, r, d); if (q == VERIFY && r == RESULT_OK) search() }
 
     private fun add(list: List<WebResult>) {
+        val w = Tidy.key(word)
         for (r in list) {
             val name = Tidy.key(r.name).ifEmpty { r.name }
-            val same = hits.values.filter { it.key == name }
+            val author = Tidy.key(r.author)
+            val same = byName.getOrPut(name) { ArrayList() }
             // 有的书源不写作者，并到同名的那一本里
-            val h = same.firstOrNull { Tidy.key(it.author) == Tidy.key(r.author) } ?: if (r.author.isEmpty()) same.firstOrNull() else same.firstOrNull { it.author.isEmpty() }
-            if (h == null) hits["$name\n${r.author}"] = Hit(r, name) else { if (h.all.none { it.source.key == r.source.key && it.bookUrl == r.bookUrl }) h.all.add(r); if (h.author.isEmpty()) h.author = r.author }
+            var h = same.firstOrNull { Tidy.key(it.author) == author } ?: if (author.isEmpty()) same.firstOrNull() else same.firstOrNull { it.author.isEmpty() }
+            if (h == null) { h = Hit(r, name); same.add(h); hits.add(h) }
+            else if (h.all.none { it.source.key == r.source.key && it.bookUrl == r.bookUrl }) h.all.add(r)
+            if (h.author.isEmpty()) h.author = r.author
+            if (!h.good) h.good = Tidy.relevant(r, word)
+            h.rank = when { name == w -> 0; Tidy.key(h.author) == w -> 1; name.startsWith(w) -> 2; else -> 3 }
         }
-        refresh()
+        // 上百个书源几乎同时返回时，合在一起刷新，界面才不会卡
+        if (!stale) { stale = true; main.postDelayed(redraw, 300) }
     }
 
+    private val redraw = Runnable { stale = false; refresh() }
+
     private fun refresh() {
-        val w = Tidy.key(word)
-        fun rank(h: Hit) = when { h.key == w -> 0; Tidy.key(h.author) == w -> 1; h.key.startsWith(w) -> 2; w in h.key -> 3; else -> 4 }
-        val (good, other) = hits.values.partition { h -> h.all.any { Tidy.relevant(it, word) } }
-        val sorted = good.sortedWith(compareBy({ rank(it) }, { -it.all.size }))
+        val (good, other) = hits.partition { it.good }
+        val sorted = good.sortedWith(compareBy({ it.rank }, { -it.all.size }))
         // 正在往下翻时不重新排序，免得要点的那本突然跑掉；新找到的接在后面
-        val list = findViewById<ListView>(R.id.results)
-        shown = if (list.firstVisiblePosition == 0) sorted else shown.filter { it in good } + sorted.filter { it !in shown }
+        shown = if (findViewById<ListView>(R.id.results).firstVisiblePosition == 0) sorted else shown.toHashSet().let { old -> shown + sorted.filter { it !in old } }
         rest = other
         adapter.notifyDataSetChanged()
     }
@@ -144,25 +157,25 @@ class SearchActivity : Activity() {
 
     /** 书名里搜的字标成红色 */
     private fun marked(name: String): CharSequence {
-        val i = name.indexOf(word, ignoreCase = true)
-        if (i < 0) return name
-        return SpannableString(name).apply { setSpan(ForegroundColorSpan(getColor(R.color.brand)), i, i + word.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
+        val t = SpannableString(name)
+        for (w in Tidy.words(word)) name.indexOf(w, ignoreCase = true).let { i -> if (i >= 0) t.setSpan(ForegroundColorSpan(getColor(R.color.brand)), i, i + w.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
+        return t
     }
 
     private fun choose(h: Hit) {
-        if (h.all.size == 1) return open(h.first)
+        if (h.all.size == 1) return open(h.first, h)
         AlertDialog.Builder(this).setTitle("《${h.first.name}》选择书源")
-            .setItems(h.all.map { it.source.name + if (it.latest.isNotEmpty()) "\n${it.latest}" else "" }.toTypedArray()) { _, i -> open(h.all[i]) }.show()
+            .setItems(h.all.map { it.source.name + if (it.latest.isNotEmpty()) "\n${it.latest}" else "" }.toTypedArray()) { _, i -> open(h.all[i], h) }.show()
     }
 
     /** 取目录，放上书架并打开 */
-    private fun open(r: WebResult) {
+    private fun open(r: WebResult, h: Hit) {
         val store = BookStore.get(this)
-        store.open(store.webId(r))?.let { startActivity(ReaderActivity.intent(this, it.meta.id)); return }
+        store.findWeb(r)?.let { startActivity(ReaderActivity.intent(this, it)); return }
         var task: Future<*>? = null
         val busy = AlertDialog.Builder(this).setMessage("正在取目录…").setNegativeButton("取消") { _, _ -> task?.cancel(true) }.setCancelable(false).show()
         task = io.submit {
-            val got = runCatching { store.addWeb(r, SourceClient(r.source).info(r)) }
+            val got = runCatching { store.addWeb(r, SourceClient(r.source).info(r)).also { m -> store.saveOthers(m.id, h.all - r) } }
             main.post {
                 if (isDestroyed || !busy.isShowing) { got.getOrNull()?.let { store.delete(it.id) }; return@post } // 已取消
                 busy.dismiss()

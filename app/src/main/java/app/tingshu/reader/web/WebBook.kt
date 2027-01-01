@@ -30,6 +30,8 @@ class WebBook(meta: BookMeta, chapters: List<Chapter>, private val dir: File) : 
     val sourceKey: String get() = source.key
     val bookUrl: String get() = web.getString("bookUrl")
 
+    fun asResult() = WebResult(meta.title, meta.author, bookUrl, "", chapters.lastOrNull()?.title.orEmpty(), "", source, vars)
+
     fun url(i: Int): String? = urls.optJSONArray(i)?.getString(0)
 
     private fun file(i: Int) = File(File(dir, "text"), MessageDigest.getInstance("SHA-1").digest(url(i)!!.toByteArray()).joinToString("") { "%02x".format(it) })

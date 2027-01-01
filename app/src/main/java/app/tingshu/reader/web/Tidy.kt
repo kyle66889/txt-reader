@@ -5,13 +5,15 @@ object Tidy {
     private val STATUS = "连载中?|已?完结|已?完本|全本|全集|出版|精校版?|校对版?|VIP|vip|新书|热门|推荐"
     private val TAGGED = Regex("[\\[【（(「]\\s*(?:$STATUS)\\s*[\\]】）)」]")
     private val TAIL = Regex("[\\s_\\-—|,，]*(?:最新章节(?:目录|列表)?|无弹窗(?:广告)?|全文(?:免费)?(?:在线)?阅读|免费(?:在线)?阅读|在线阅读|txt(?:全集|全本)?(?:免费)?下载|全集下载|小说阅读)+$", RegexOption.IGNORE_CASE)
-    private val AUTHOR_END = Regex("[\\s,，;；/|·]*(?:类别|分类|类型|状态|字数|更新|最新|简介|人气|点击)\\s*[:：]?.*$|\\s*[/|·].*$|\\s{2,}.*$")
+    private const val FIELD = "类别|分类|类型|状态|字数|更新|最新|简介|人气|点击"
+    // 外国作者名里有“·”，只有两边空开时才当分隔符
+    private val AUTHOR_END = Regex("[\\s,，;；/|]+(?:$FIELD).*$|(?:$FIELD)\\s*[:：].*$|\\s*[/|].*$|\\s+·\\s+.*$|\\s{2,}.*$")
 
     private fun first(s: String) = s.lineSequence().map { it.trim(' ', '\t', '\u3000', '\u00A0') }.firstOrNull { it.isNotEmpty() }.orEmpty()
 
     fun name(raw: String): String {
         var s = first(raw).replace(Regex("^(?:书\\s*名|小说名?|名称)\\s*[:：]\\s*"), "")
-        Regex("^[^《]{0,8}《([^》]+)》").find(s)?.let { s = it.groupValues[1] }
+        Regex("^(?:[\\[【(（][^\\]】)）]{0,8}[\\]】)）]|[^《]{0,8}[:：])?\\s*《([^》]+)》").find(s)?.let { s = it.groupValues[1] }
         s = s.replace(TAGGED, " ").trim()
         // 整个名字都是这些字时（比如书就叫“推荐”），不去掉
         s = s.replace(TAIL, "").ifEmpty { s }
@@ -23,7 +25,7 @@ object Tidy {
         var s = first(raw.replace(Regex("作\\s*者\\s*[:：]\\s*\\n\\s*"), "作者："))
         s = s.replace(Regex("^.*?作\\s*者\\s*[:：]\\s*"), "").replace(Regex("^作者\\s+"), "").replace(AUTHOR_END, "")
         s = s.replace(Regex("\\s*[\\[【（(]?\\s*著\\s*[\\]】）)]?$"), "").trim()
-        return if (s.length > 20 || s.matches(Regex("[\\d\\s:.-]+")) || "http" in s) "" else s
+        return if (s.length > 30 || s.matches(Regex("[\\d\\s:.-]+")) || "http" in s) "" else s
     }
 
     fun kind(raw: String): String = raw.split(Regex("[\\n,，/|、\\s]+")).asSequence().map { it.replace(Regex("^(?:类别|分类|类型|状态|标签|字数)[:：]"), "").trim('[', ']', '【', '】') }
@@ -39,7 +41,9 @@ object Tidy {
     /** 比较书名、作者时不看空格和标点 */
     fun key(s: String): String = s.lowercase().filter { it.isLetterOrDigit() }
 
-    fun relevant(r: WebResult, word: String): Boolean = key(word).let { w -> w.isEmpty() || w in key(r.name) || w in key(r.author) || r.author.isNotEmpty() && key(r.name) + key(r.author) == w }
+    /** 搜的词可以用空格隔开，比如“书名 作者” */
+    fun words(s: String): List<String> = s.split(Regex("\\s+")).filter { key(it).isNotEmpty() }
+    fun relevant(r: WebResult, word: String): Boolean = (key(r.name) + "\n" + key(r.author)).let { t -> key(word) in t || words(word).all { key(it) in t } }
 
     // ---- 换源时对齐章节 ----
 

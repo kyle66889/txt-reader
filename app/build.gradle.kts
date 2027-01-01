@@ -17,8 +17,8 @@ android {
         applicationId = "app.tingshu.reader"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.5"
+        versionCode = 7
+        versionName = "1.6"
         // 模拟器测试时用 -Pabi=x86_64
         ndk { abiFilters += (findProperty("abi") as String?)?.split(",") ?: listOf("arm64-v8a", "armeabi-v7a") }
     }
@@ -78,4 +78,4 @@ dependencies {
 }
 
 // 测试用到中文文件名，不依赖系统语言
-tasks.withType<Test>().configureEach { environment("LC_ALL", "C.UTF-8"); maxParallelForks = 3 }
+tasks.withType<Test>().configureEach { environment("LC_ALL", "C.UTF-8"); maxParallelForks = 4 }

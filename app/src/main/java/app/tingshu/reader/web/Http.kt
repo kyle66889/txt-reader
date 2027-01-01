@@ -85,6 +85,7 @@ object Http {
     fun cookies(url: String): List<HttpCookie> = runCatching { cookies.cookieStore.get(uri(url)) }.getOrDefault(emptyList())
     fun cookie(url: String, name: String): String? = cookies(url).firstOrNull { it.name == name }?.value
     fun clearCookies(url: String) { cookies(url).forEach { c -> runCatching { cookies.cookieStore.remove(uri(url), c) } } }
+    fun clearAllCookies() { cookies.cookieStore.removeAll() }
     fun setCookies(url: String, list: String) {
         for (p in list.split(";")) {
             val name = p.substringBefore("=").trim()

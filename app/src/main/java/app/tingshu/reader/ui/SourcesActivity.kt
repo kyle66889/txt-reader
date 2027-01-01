@@ -107,8 +107,9 @@ class SourcesActivity : Activity() {
     private fun menu(r: SourceRow) {
         val s = store.get(r.key) ?: return
         val login = s.string("loginUrl")?.trim()?.takeIf { it.startsWith("http", true) }
-        AlertDialog.Builder(this).setTitle(r.name).setItems(arrayOf("打开网站（登录或验证）", "删除")) { _, w ->
-            if (w == 0) startActivity(BrowserActivity.intent(this, login ?: s.base, s))
+        AlertDialog.Builder(this).setTitle(r.name).setItems(listOfNotNull("打开网站（登录或验证）", "删除", if (Browser.hasLogins) "退出所有网站的登录" else null).toTypedArray()) { _, w ->
+            if (w == 2) { Browser.clearLogins(); toast("已经退出") }
+            else if (w == 0) startActivity(BrowserActivity.intent(this, login ?: s.base, s))
             else { picked.clear(); picked.add(r.key); update(); confirmDelete() }
         }.show()
     }

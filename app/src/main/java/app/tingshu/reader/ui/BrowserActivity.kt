@@ -20,6 +20,7 @@ import app.tingshu.reader.web.*
 class BrowserActivity : Activity() {
     private var web: WebView? = null
     private val visited = LinkedHashSet<String>()
+    private val owner get() = intent.getStringExtra("owner").orEmpty()
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -27,7 +28,10 @@ class BrowserActivity : Activity() {
         edgeToEdge { b -> findViewById<View>(R.id.toolbar).setPadding(b.side, b.top, b.side, 0); findViewById<View>(R.id.web).setPadding(b.side, 0, b.side, b.bottom) }
         setDarkBars(resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
         findViewById<View>(R.id.back).setOnClickListener { finish() }
-        findViewById<View>(R.id.done).setOnClickListener { visited.forEach { Browser.remember(it, intent.getStringExtra("owner").orEmpty()) }; setResult(RESULT_OK); finish() }
+        findViewById<View>(R.id.done).setOnClickListener {
+            web?.url?.let { if (it.startsWith("http", true)) visited.add(it) } // 网站换了域名时，以最后停下的为准
+            visited.forEach { Browser.remember(it, owner) }; setResult(RESULT_OK); finish()
+        }
         val url = intent.getStringExtra("url").orEmpty().substringBefore(",{").trim()
         findViewById<TextView>(R.id.title).text = intent.getStringExtra("title")
         if (!url.startsWith("http", true)) { toast("这个书源没有可以打开的网址"); finish(); return }
@@ -52,7 +56,7 @@ class BrowserActivity : Activity() {
     private fun shown(u: String?) {
         if (u == null || !u.startsWith("http", true)) return
         // 只记书源自己的网站，中途跳去的第三方登录页不算
-        if (Browser.same(u, visited.first())) visited.add(u)
+        if (Browser.same(u, visited.first())) { visited.add(u); Browser.keep(u, owner) } else Browser.keep(u, Browser.NOBODY)
         findViewById<TextView>(R.id.address).text = Rules.host(u)
     }
 

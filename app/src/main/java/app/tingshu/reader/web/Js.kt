@@ -69,7 +69,7 @@ class Js(private val lib: String?, private val send: (Request, Boolean) -> Respo
         val t = lib?.trim().orEmpty()
         if (t.isEmpty()) return emptyList()
         val o = (if (t.startsWith("{")) runCatching { JSONObject(t) }.getOrNull() else null) ?: return listOf(t)
-        return o.keys().asSequence().map { o.optString(it) }.filter { it.startsWith("http", true) }.map { u -> downloaded.getOrPut(u) { send(Request(u), true).body() } }.toList()
+        return o.keys().asSequence().map { o.optString(it) }.filter { it.startsWith("http", true) }.map { u -> downloaded[u] ?: send(Request(u), true).body().also { if (!it.trimStart().startsWith("<")) downloaded[u] = it } }.toList()
     }
 
     /** Packages.… 和 JavaImporter 能用到的类：只有 [CLASSES] 里这些计算用的，没有文件、网络、反射、线程 */

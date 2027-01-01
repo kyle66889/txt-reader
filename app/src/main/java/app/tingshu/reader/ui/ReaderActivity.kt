@@ -98,7 +98,7 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
 
     // ---- ReaderView.Callback ----
 
-    override fun onCenterTap() = run { if (overlay == Overlay.NONE) reader.retry() }.let { show(if (overlay == Overlay.NONE) Overlay.MENU else Overlay.NONE) }
+    override fun onCenterTap() { if (overlay == Overlay.NONE) { reader.retry(); show(Overlay.MENU) } else show(Overlay.NONE) }
 
     override fun onLongPress(chapter: Int, offset: Int) {
         val t = book.ready(chapter) ?: return
@@ -235,7 +235,9 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
 
     /** 换源之后重新打开这本书；正在听的话从同一位置接着听，定时不变 */
     private fun switched(chapter: Int, offset: Int) {
-        if (listening) { if (Listening.playing) Listening.reopen(this, book.meta.id, chapter, offset) else Listening.stop() }
+        val on = listening
+        Listening.remove(this) // 这个界面还拿着旧目录，不能再跟着新书源翻页
+        if (on) { if (Listening.playing) Listening.reopen(this, book.meta.id, chapter, offset) else Listening.stop() }
         recreate()
     }
 

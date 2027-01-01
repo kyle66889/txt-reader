@@ -4,7 +4,7 @@ A minimal Android reader for Chinese TXT novels, built around listening, with th
 
 ## Download
 
-**[Download the APK (v1.5)](https://github.com/kyle66889/txt-reader/raw/main/apk/txt-tingshu-1.5.apk)**
+**[Download the APK (v1.6)](https://github.com/kyle66889/txt-reader/raw/main/apk/txt-tingshu-1.6.apk)**
 
 Requires Android 8.0 or later. Installing over an older version keeps your books and progress. The first time you install it, Android asks you to allow your browser or file manager to install unknown apps.
 
@@ -16,8 +16,8 @@ Requires Android 8.0 or later. Installing over an older version keeps your books
 - **Reading**: turn pages by tapping the sides, swiping, or using the volume keys (cover, slide or no animation). Adjust font size, line spacing and margins, choose from 5 backgrounds plus night mode, and import your own TTF/OTF fonts.
 - **Listening**: reads aloud with any installed Android TTS engine, highlights the current sentence, and turns pages and chapters by itself. It keeps going in the background with the screen off, and works with notification and headset controls. A floating bar on the shelf and in the reader, and the system media card, each have an exit button. Engine, voice, speed and pitch are adjustable.
 - **Offline voices**: two optional natural Chinese voices, 超文 (60 MB) and Matcha (132 MB). Download each once in the app, then listen with no network. They need a reasonably fast phone.
-- **Online search**: import book sources in the Legado 3.0 JSON format, search them all at once, and add a result to the shelf. The same book from several sources is shown as one card with title, author, latest chapter and summary. Books whose title and author don't match your search are tucked away at the end. Chapters are downloaded as you read or listen and stay on the phone, and the next 5 are fetched ahead while listening. You can also download the next 100 before going to bed.
-- **Switch source**: while reading a web book, tap **换源** in the top bar to move it to another source. The app checks that your current chapter loads there first, then keeps your place, and carries on reading aloud if it was. If the new source fails, nothing changes.
+- **Online search**: import book sources in the Legado 3.0 JSON format, search them all at once, and add a result to the shelf. The same book from several sources is shown as one card with title, author, latest chapter and summary. Books whose title and author don't match your search are tucked away at the end. Sources that answer quickly are searched first, and you can stop a search at any time and keep what it found. Chapters are downloaded as you read or listen and stay on the phone, and the next 5 are fetched ahead while listening. You can also download the next 100 before going to bed.
+- **Switch source**: while reading a web book, tap **换源** in the top bar to move it to another source. The app checks that your current chapter loads there first, then keeps your place, and carries on reading aloud if it was. If the new source fails, nothing changes. Sources found earlier are remembered with the book, so you can switch back and forth without searching again.
 - **Book source manager**: duplicates are skipped on import. One tap checks every source, lists the ones that can no longer be reached and selects them, and you confirm before anything is deleted. If nothing can be reached, the app assumes the phone is offline and marks nothing.
 - **Sleep timer**: 15, 30, 60 or 90 minutes, a custom time, or the end of the chapter. It works with the screen off.
 
@@ -73,7 +73,7 @@ To sign releases with your own key, create `keystore.properties` in the project 
 
 ## Privacy
 
-The app uses the internet to download an offline voice when you ask it to, and to contact the websites of the book sources you imported when you search, check sources, or read and listen to web books. Those websites see your search words and IP address. Many of them use unencrypted HTTP. If you log in to a website inside the app, its cookies are kept on the phone. Only the source you opened the website for can use them, and other imported sources cannot. Scripts in that source can read them, so log in only for sources you trust. Books and reading progress stay on the phone, apart from Android's own backup if you have it turned on.
+The app uses the internet to download an offline voice when you ask it to, and to contact the websites of the book sources you imported when you search, check sources, or read and listen to web books. Those websites see your search words and IP address. Many of them use unencrypted HTTP. If you log in to a website inside the app, its cookies are kept on the phone. Only the source you opened the website for can use them, and other imported sources cannot. Scripts in that source can read them, so log in only for sources you trust. Login data is left out of Android's backup. To log out everywhere, long-press a source in the manager and choose **退出所有网站的登录**. Books and reading progress stay on the phone, apart from Android's own backup if you have it turned on.
 
 ## Offline voice credits
 
@@ -89,6 +89,7 @@ Web pages are parsed with [jsoup](https://jsoup.org) (MIT). Source scripts run o
 
 ## Changelog
 
+- **1.6**: Switching source no longer needs a new search each time, slow sources hold up searches less, and searches can be stopped. Fixes a duplicate book after updating the chapter list of a switched book, a possible crash when switching while listening, and cut-off foreign author names.
 - **1.5**: Clearer search results, switching source while reading, and support for many more book sources: browser pages, manual login or verification, and encryption functions.
 - **1.4**: Online search with imported Legado-format book sources, and a source manager with duplicate detection and one-tap checking.
 - **1.3**: Optional offline voices 超文 and Matcha. Adds the internet permission, used only for that download.
