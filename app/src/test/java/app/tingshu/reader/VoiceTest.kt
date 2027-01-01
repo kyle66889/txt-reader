@@ -83,6 +83,6 @@ class VoiceTest {
 
     @Test fun catalogIsComplete() {
         for (v in OfflineVoices.CATALOG) for (f in v.files) { assertEquals(64, f.sha256.length); assertTrue(f.url.startsWith("https://")) }
-        assertEquals(listOf(60L, 132L, 364L), OfflineVoices.CATALOG.map { it.megabytes })
+        assertEquals(listOf(60L, 163L, 118L, 364L), OfflineVoices.CATALOG.map { it.megabytes })
     }
 }

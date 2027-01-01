@@ -73,6 +73,11 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
         show(Overlay.NONE)
         keepScreenOn(true)
         offline.onFinish = { v, error -> offlineReady(v.id, v.name, error) }
+        if (prefs.engine == packageName && offline.installed().isEmpty()) {
+            // 唯一装着的语音包在新版里去掉了
+            prefs.engine = ""; loadEngine(); Listening.settingsChanged()
+            toast("原来的离线人声已经去掉，先改用系统语音")
+        }
         Listening.add(this)
         onListeningChanged()
     }
@@ -544,11 +549,14 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
 
     /** 一个包里的全部声音：点哪个就用哪个，并马上听到 */
     private fun chooseSpeaker(v: OfflineVoice, male: Boolean = v.speaker(prefs.voice)!!.male) {
-        val list = v.speakers.filter { it.male == male }
+        // 声音很多时，男声和女声分两页
+        val paged = v.speakers.size > 20
+        val list = if (paged) v.speakers.filter { it.male == male } else v.speakers
         AlertDialog.Builder(this).setTitle("${v.name} 的声音").setSingleChoiceItems(list.map { it.name }.toTypedArray(), list.indexOf(v.speaker(prefs.voice))) { _, i ->
             useOffline(v.id(list[i])); labelEngine()
-            if (!listening) sample(prefs.voice) // 正在听书时，会直接用新声音重读这一句
-        }.setPositiveButton("完成", null).setNeutralButton(if (male) "看女声" else "看男声") { _, _ -> chooseSpeaker(v, !male) }.setOnDismissListener { runCatching { probe?.stop() }; offline.onChange?.invoke() }.show()
+            if (!Listening.playing) sample(prefs.voice) // 正在读书时，会直接用新声音重读这一句
+        }.setPositiveButton("完成", null).apply { if (paged) setNeutralButton(if (male) "看女声" else "看男声") { _, _ -> chooseSpeaker(v, !male) } }
+            .setOnDismissListener { runCatching { probe?.stop() }; offline.onChange?.invoke() }.show()
     }
 
     private fun sample(id: String) {

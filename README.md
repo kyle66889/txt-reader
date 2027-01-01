@@ -4,7 +4,7 @@ A minimal Android reader for Chinese TXT novels, built around listening, with th
 
 ## Download
 
-**[Download the APK (v1.8)](https://github.com/kyle66889/txt-reader/raw/main/apk/txt-tingshu-1.8.apk)**
+**[Download the APK (v1.9)](https://github.com/kyle66889/txt-reader/raw/main/apk/txt-tingshu-1.9.apk)**
 
 Requires Android 8.0 or later. Installing over an older version keeps your books and progress. The first time you install it, Android asks you to allow your browser or file manager to install unknown apps.
 
@@ -15,7 +15,7 @@ Requires Android 8.0 or later. Installing over an older version keeps your books
 - **Automatic chapters**: recognises headings such as 第X章 / 回 / 节 / 卷, 序章, 楔子, 番外, `Chapter N` and numbered titles. Books without headings are split by length.
 - **Reading**: turn pages by tapping the sides, swiping, or using the volume keys (cover, slide or no animation). Adjust font size, line spacing and margins, choose from 5 backgrounds plus night mode, and import your own TTF/OTF fonts.
 - **Listening**: reads aloud with any installed Android TTS engine, highlights the current sentence, and turns pages and chapters by itself. It keeps going in the background with the screen off, and works with notification and headset controls. A floating bar on the shelf and in the reader, and the system media card, each have an exit button. Engine, voice, speed and pitch are adjustable.
-- **Offline voices**: three optional packages: 超文 (60 MB), Matcha (132 MB), and Kokoro (365 MB), which has 100 female and male Chinese voices to choose from. Download each once in the app, then listen with no network. They need a reasonably fast phone, and Kokoro needs the fastest.
+- **Offline voices**: four optional packages: 超文 (60 MB), ZipVoice (163 MB, one low male and one female voice), 角色声 (119 MB, five character voices), and Kokoro (365 MB, 100 female and male voices). Download each once in the app, then listen with no network. They need a reasonably fast phone; ZipVoice and Kokoro need the fastest. 角色声 reads abbreviations such as CEO but skips other English words, and a line that is only an interjection such as “嗯。” can be almost silent.
 - **Online search**: import book sources in the Legado 3.0 JSON format, search them all at once, and add a result to the shelf. The same book from several sources is shown as one card with title, author, latest chapter and summary. Books whose title and author don't match your search are tucked away at the end. Sources that answer quickly are searched first, and you can stop a search at any time and keep what it found. Chapters are downloaded as you read or listen and stay on the phone, and the next 5 are fetched ahead while listening. You can also download the next 100 before going to bed.
 - **Switch source**: while reading a web book, tap **换源** in the top bar to move it to another source. The app checks that your current chapter loads there first, then keeps your place, and carries on reading aloud if it was. If the new source fails, nothing changes. Sources found earlier are remembered with the book, so you can switch back and forth without searching again.
 - **Book source manager**: duplicates are skipped on import. One tap checks every source, lists the ones that are unreachable or too slow and selects them, and you confirm before anything is deleted. If nothing can be reached, the app assumes the phone is offline and marks nothing.
@@ -28,7 +28,7 @@ The app's interface is in Chinese.
 1. Tap the middle of the page to open the menu, then tap **听书** (Listen) to start from the current page. Long-press a sentence to start from there.
 2. To fall asleep listening, choose a time under **定时关闭** (Sleep timer) and turn the screen off.
 
-To use an offline voice, open the listening panel, tap **引擎** (Engine), choose **离线人声** (Offline voices), and download one. For Kokoro, then tap **选声音** (Choose voice); tapping a voice in the list selects it and plays it.
+To use an offline voice, open the listening panel, tap **引擎** (Engine), choose **离线人声** (Offline voices), and download one. For a package with several voices, then tap **选声音** (Choose voice); tapping a voice in the list selects it and plays it.
 
 To search online, tap the magnifier on the shelf, then **管理书源** (Manage sources) and **导入** (Import). Paste a link or JSON text, or pick a JSON file. With a large collection, run **检测** (Check) once and delete the unreachable sources, because they slow down every search. Long-press a web book on the shelf to update its chapter list or download chapters.
 
@@ -81,10 +81,11 @@ Scanning the **Download** folder needs Android's "All files access" permission, 
 
 - Speech library: [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0), downloaded and checksum-verified during the build.
 - 超文: the `zh_CN-chaowen-medium` Piper voice. Its own dataset is CC0, but it was fine-tuned from the Xiao Ya voice, whose dataset is for non-commercial use.
-- Matcha: `matcha-icefall-zh-en` from the sherpa-onnx model releases, by dengcunqin. The package does not state a licence.
+- ZipVoice: `zipvoice-distill-int8-zh-en-emilia` from the sherpa-onnx model releases, based on [ZipVoice](https://github.com/k2-fsa/ZipVoice) (code Apache-2.0). It copies the voice of a short reference clip. The two clips in this repository are themselves synthetic, made with 超文 and with a Kokoro voice, and are not recordings of real people.
+- 角色声: `vits-zh-ll` from the sherpa-onnx model releases. The package does not say whose voices it was trained on, or under what licence.
 - Kokoro: [`Kokoro-82M-v1.1-zh`](https://huggingface.co/hexgrad/Kokoro-82M-v1.1-zh) by hexgrad, Apache-2.0, from the sherpa-onnx model releases.
 
-The voices are not part of this repository or the APK. The app downloads them from the sherpa-onnx releases.
+The voice models are not part of this repository or the APK. The app downloads them from the sherpa-onnx releases.
 
 ## Libraries
 
@@ -92,6 +93,7 @@ Web pages are parsed with [jsoup](https://jsoup.org) (MIT). Source scripts run o
 
 ## Changelog
 
+- **1.9**: Adds the ZipVoice and 角色声 offline voice packages, seven voices in all. Removes Matcha and frees the space it used; if it was your only offline voice, the app switches back to the system engine. Tapping a voice plays a sample even while listening is paused.
 - **1.8**: Adds the Kokoro offline voice package, with 100 Chinese voices to choose from and listen to in the app. Checking book sources is faster: each source is tried once for at most 8 seconds, and slow ones are listed with the unreachable ones. The Download folder can be scanned for books. Only JSON files are shown when importing sources. Removes the "end of chapter" sleep timer.
 - **1.7**: Supports book sources with their own login or settings form, including image captchas and saved logins.
 - **1.6**: Switching source no longer needs a new search each time, slow sources hold up searches less, and searches can be stopped. Fixes a duplicate book after updating the chapter list of a switched book, a possible crash when switching while listening, and cut-off foreign author names.

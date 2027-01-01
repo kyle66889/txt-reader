@@ -94,9 +94,9 @@ class VoiceService : TextToSpeechService() {
         }
     }
 
-    /** Kokoro 慢一些，长句分段合成，前一段好了就先播 */
+    /** 慢一些的模型，长句分段合成，前一段好了就先播 */
     private fun submit(k: Key): List<Future<Audio>> {
-        val parts = if (voices.find(k.voice)?.id == OfflineVoices.KOKORO) KokoroText.pieces(k.text) else listOf(k.text)
+        val parts = if (voices.find(k.voice)?.id in SLOW) KokoroText.pieces(k.text) else listOf(k.text)
         return parts.mapIndexed { i, t -> submit(k.copy(text = t), i == parts.lastIndex) }
     }
 
@@ -104,10 +104,10 @@ class VoiceService : TextToSpeechService() {
         val began = System.nanoTime()
         val v = voices.find(k.voice)!!
         val who = v.speaker(k.voice)
-        val a = load(v.id).generate(if (v.id == OfflineVoices.KOKORO) kokoroText.rewrite(k.text) else k.text, who?.sid ?: 0, k.speed)
+        val a = speak(v, who, k.text, k.speed)
         val s = a.samples
-        val gap = a.sampleRate * (when (v.id) { OfflineVoices.MATCHA -> 150; OfflineVoices.KOKORO -> if (end) 100 else 0; else -> 250 }) / 1000 // 句间停顿；几个模型自带的长短不同
-        val loud = 32767f * (who?.gain ?: 1f)
+        val gap = a.sampleRate * (if (!end) 0 else when (v.id) { OfflineVoices.KOKORO, OfflineVoices.ZIPVOICE -> 100; else -> 250 }) / 1000 // 句间停顿；几个模型自带的长短不同
+        val loud = 32767f * (if (v.id == OfflineVoices.ZIPVOICE) level(s) else who?.gain ?: 1f)
         val pcm = ByteArray((s.size + gap) * 2)
         for (i in s.indices) {
             val x = (s[i] * loud).toInt().coerceIn(-32768, 32767)
@@ -117,17 +117,46 @@ class VoiceService : TextToSpeechService() {
         Audio(pcm, a.sampleRate)
     }
 
+    private fun speak(v: OfflineVoice, who: Speaker?, text: String, speed: Float): GeneratedAudio {
+        val tts = load(v.id)
+        return when (v.id) {
+            OfflineVoices.KOKORO -> tts.generate(kokoroText.rewrite(text), who!!.sid, speed)
+            OfflineVoices.ROLES -> tts.generate(SpeechText.letters(SpeechText.marks(text)), who!!.sid, speed)
+            OfflineVoices.ZIPVOICE -> tts.generateWithConfig(SpeechText.numbers(SpeechText.marks(text)), GenerationConfig(
+                speed = speed, referenceAudio = reference(who!!.sid), referenceSampleRate = 24_000, referenceText = REFERENCE, numSteps = 4
+            ))
+            else -> tts.generate(text, who?.sid ?: 0, speed)
+        }
+    }
+
+    /** ZipVoice 照着一小段录音的音色来读。录音也是合成的，不是真人 */
+    private fun reference(sid: Int): FloatArray = references.getOrPut(sid) {
+        val b = assets.open("voices/zipvoice/$sid.pcm").use { it.readBytes() }
+        FloatArray(b.size / 2) { ((b[it * 2 + 1].toInt() shl 8) or (b[it * 2].toInt() and 255)) / 32768f }
+    }
+    private val references = HashMap<Int, FloatArray>()
+
+    /** ZipVoice 每句的响度不一样，逐句拉平 */
+    private fun level(s: FloatArray): Float {
+        var sum = 0.0
+        var n = 0
+        for (x in s) if (x > 0.01f || x < -0.01f) { sum += x * x; n++ }
+        return if (n == 0) 1f else (0.12 / Math.sqrt(sum / n)).toFloat().coerceIn(0.5f, 2.5f)
+    }
+
     private fun load(id: String): OfflineTts {
         model?.let { if (modelId == id) return it else { it.release(); model = null } }
         val d = voices.dir(id)
         fun p(name: String) = File(d, name).path
         val threads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
-        val c = if (id == OfflineVoices.MATCHA) OfflineTtsConfig(
+        val c = if (id == OfflineVoices.ZIPVOICE) OfflineTtsConfig(
             model = OfflineTtsModelConfig(
-                matcha = OfflineTtsMatchaModelConfig(acousticModel = p("model-steps-3.onnx"), vocoder = p("vocos-16khz-univ.onnx"), lexicon = p("lexicon.txt"), tokens = p("tokens.txt"), dataDir = p("espeak-ng-data")),
+                zipvoice = OfflineTtsZipVoiceModelConfig(tokens = p("tokens.txt"), encoder = p("encoder.int8.onnx"), decoder = p("decoder.int8.onnx"), vocoder = p("vocos_24khz.onnx"), dataDir = p("espeak-ng-data"), lexicon = p("lexicon.txt")),
                 numThreads = threads
-            ),
-            ruleFsts = listOf("phone-zh.fst", "date-zh.fst", "number-zh.fst").joinToString(",") { p(it) }
+            )
+        ) else if (id == OfflineVoices.ROLES) OfflineTtsConfig(
+            model = OfflineTtsModelConfig(vits = OfflineTtsVitsModelConfig(model = p("model.onnx"), lexicon = p("lexicon.txt"), tokens = p("tokens.txt")), numThreads = threads),
+            ruleFsts = listOf("phone.fst", "date.fst", "number.fst").joinToString(",") { p(it) }
         ) else if (id == OfflineVoices.KOKORO) OfflineTtsConfig(
             model = OfflineTtsModelConfig(
                 kokoro = OfflineTtsKokoroModelConfig(model = p("model.onnx"), voices = p("voices.bin"), tokens = p("tokens.txt"), dataDir = p("espeak-ng-data"), lexicon = "${p("lexicon-us-en.txt")},${p("lexicon-zh.txt")}"),
@@ -151,5 +180,8 @@ class VoiceService : TextToSpeechService() {
         /** 朗读服务用这个参数预告后面的句子，每句一行 */
         const val NEXT = "app.tingshu.next"
         private const val TAG = "TingshuVoice"
+        private val SLOW = setOf(OfflineVoices.KOKORO, OfflineVoices.ZIPVOICE, OfflineVoices.ROLES)
+        /** voices/zipvoice 里录音的文字 */
+        private const val REFERENCE = "窗外的雨渐渐停了，他合上书，轻轻地笑了笑。"
     }
 }

@@ -10,8 +10,7 @@ class KokoroText(private val lexicon: File) {
     private val known = HashMap<String, Boolean>()
 
     fun rewrite(s: String): String {
-        var t = PERCENT.replace(s) { "百分之" + it.groupValues[1] }.replace("℃", "摄氏度")
-        t = DASH.replace(t, "，")
+        val t = SpeechText.marks(s)
         val words = WORD.findAll(t).flatMap { parts(it.value) }.map { it.lowercase() }.toSet()
         if (words.isEmpty()) return t
         look(words)
@@ -58,8 +57,6 @@ class KokoroText(private val lexicon: File) {
             return out
         }
 
-        private val PERCENT = Regex("([0-9０-９]+(?:[.．][0-9０-９]+)?)\\s*[%％]")
-        private val DASH = Regex("[—―─]+|--+")
         private val WORD = Regex("[A-Za-z]+(?:'[A-Za-z]+)*")
         /** WiFi → Wi Fi，iPhone → i Phone，CEO、HELLO 不拆 */
         private val PART = Regex("[A-Z]+(?![a-z'])|[A-Z]?[a-z]+(?:'[A-Za-z]+)*|[A-Z]+(?:'[A-Za-z]+)*")

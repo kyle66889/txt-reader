@@ -54,8 +54,12 @@ class OfflineVoices(context: Context, val all: List<OfflineVoice> = CATALOG) {
     fun label(id: String): String? = find(id)?.let { v -> v.speaker(id)?.let { "${v.name} ${it.name}" } ?: v.name }
 
     fun dir(id: String) = File(root, pack(id))
-    fun installed(id: String) = id.isNotEmpty() && File(dir(id), READY).exists()
+    fun installed(id: String) = find(id) != null && File(dir(id), READY).exists()
     fun installed(): List<OfflineVoice> = all.filter { installed(it.id) }
+    /** 不再提供的语音包，把占的空间还给手机 */
+    private fun dropRetired() {
+        Thread { for (n in listOf("matcha", "matcha.tmp", "matcha-icefall-zh-en.tar.bz2.part", "vocos-16khz-univ.onnx.part")) File(root, n).deleteRecursively() }.start()
+    }
     fun delete(id: String) { File(dir(id), READY).delete(); dir(id).deleteRecursively() }
 
     fun download(v: OfflineVoice) {
@@ -167,17 +171,21 @@ class OfflineVoices(context: Context, val all: List<OfflineVoice> = CATALOG) {
         private const val READY = ".ready"
         private const val RELEASES = "https://github.com/k2-fsa/sherpa-onnx/releases/download"
         const val CHAOWEN = "chaowen"
-        const val MATCHA = "matcha"
         const val KOKORO = "kokoro"
+        const val ZIPVOICE = "zipvoice"
+        const val ROLES = "roles"
 
         val CATALOG = listOf(
             OfflineVoice(CHAOWEN, "超文", "声音较低，不读英文字母", listOf(
                 VoiceFile("$RELEASES/tts-models/vits-piper-zh_CN-chaowen-medium.tar.bz2", 60443846, "1b69bdcf10bb6331c7f8a7591940febeb175c6bb86caa3802d96531f8e4ad211")
             )),
-            OfflineVoice(MATCHA, "Matcha", "女声，会读英文", listOf(
-                VoiceFile("$RELEASES/tts-models/matcha-icefall-zh-en.tar.bz2", 79033838, "271b804af570400d3bcdcb53bf6e53cc9f75180ee763b9f13eb5eaf2b0d086ef"),
-                VoiceFile("$RELEASES/vocoder-models/vocos-16khz-univ.onnx", 53882848, "b599142a1fb8ff03de3e84ac35ff537c619e56f4267a6fe894851a42844acf9e")
-            )),
+            OfflineVoice(ZIPVOICE, "ZipVoice", "一个低沉男声，一个女声，会读英文，对手机速度要求高", listOf(
+                VoiceFile("$RELEASES/tts-models/sherpa-onnx-zipvoice-distill-int8-zh-en-emilia.tar.bz2", 109162785, "77219c8b40f4ee8d73a7f902305ff6c1128ef9b54461c41b4ca6ed890b6c2803"),
+                VoiceFile("$RELEASES/vocoder-models/vocos_24khz.onnx", 54157409, "bcb3b970e384161c4d634f0bb9e999ff1c471b34c9bc0b1049a5014065ed3cc0")
+            ), listOf(Speaker(0, "低沉男声", true, 1f), Speaker(1, "女声", false, 1f))),
+            OfflineVoice(ROLES, "角色声", "五个声音，英文只会读缩写", listOf(
+                VoiceFile("$RELEASES/tts-models/sherpa-onnx-vits-zh-ll.tar.bz2", 118810709, "f7393d1bbc59709d5f52ea76cd5bceeec62f6a29f9c1f79ff64b4c15ec841f3a")
+            ), listOf(Speaker(0, "一", false, 1.9f), Speaker(1, "二", true, 1.65f), Speaker(2, "三", false, 1.75f), Speaker(3, "四", true, 1.3f), Speaker(4, "五", true, 1.6f))),
             // int8 版只有 147 MB，但在电脑上实测慢 3 倍多，所以用完整版
             OfflineVoice(KOKORO, "Kokoro", "100 个男女声可选，会读英文，对手机速度要求高", listOf(
                 VoiceFile("$RELEASES/tts-models/kokoro-multi-lang-v1_1.tar.bz2", 364828737, "6875844c082121da6e448dcb1e7f22f579042589e48611907a7d4913e88bed62")
@@ -185,6 +193,6 @@ class OfflineVoices(context: Context, val all: List<OfflineVoice> = CATALOG) {
         )
 
         @Volatile private var instance: OfflineVoices? = null
-        fun get(context: Context) = instance ?: synchronized(this) { instance ?: OfflineVoices(context.applicationContext).also { instance = it } }
+        fun get(context: Context) = instance ?: synchronized(this) { instance ?: OfflineVoices(context.applicationContext).also { instance = it; it.dropRetired() } }
     }
 }

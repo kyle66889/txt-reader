@@ -48,7 +48,7 @@ class AppTest {
         ShadowTextToSpeech.addLanguageAvailability(Locale.SIMPLIFIED_CHINESE)
     }
 
-    @After fun tearDown() { service?.destroy(); ShadowTextToSpeech.reset() }
+    @After fun tearDown() { service?.destroy(); ShadowTextToSpeech.reset(); OfflineVoices.get(app).run { all.forEach { delete(it.id) } } }
 
     private fun file(name: String, bytes: ByteArray) = Uri.fromFile(File(app.cacheDir, name).apply { writeBytes(bytes) })
 
@@ -109,26 +109,76 @@ class AppTest {
 
         // 还没下载：选“离线人声”只打开下载界面，不切换引擎
         openVoices()
-        assertEquals(listOf("下载 60 MB", "下载 132 MB", "下载 364 MB", "完成"), buttons().map { it.text.toString() }); assertEquals("", Prefs.get(app).engine)
+        assertEquals(listOf("下载 60 MB", "下载 163 MB", "下载 118 MB", "下载 364 MB", "完成"), buttons().map { it.text.toString() }); assertEquals("", Prefs.get(app).engine)
         press("完成")
 
-        for (id in listOf("chaowen", "matcha")) File(offline.dir(id), ".ready").apply { parentFile!!.mkdirs() }.createNewFile()
+        for (id in listOf("chaowen", "zipvoice")) File(offline.dir(id), ".ready").apply { parentFile!!.mkdirs() }.createNewFile()
         openVoices(); assertEquals(app.packageName, Prefs.get(app).engine)
         assertEquals("超文", a.findViewById<TextView>(R.id.voice).text); assertEquals("离线人声", a.findViewById<TextView>(R.id.engine).text)
         a.findViewById<View>(R.id.voice).performClick(); main.idle()
-        assertEquals(listOf("删除", "使用中", "删除", "使用", "下载 364 MB", "完成"), buttons().map { it.text.toString() })
+        assertEquals(listOf("删除", "使用中", "删除", "使用", "下载 118 MB", "下载 364 MB", "完成"), buttons().map { it.text.toString() })
         System.getProperty("shots").orEmpty().ifEmpty { null }?.let { p ->
             val v = dialog().window!!.decorView
             val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888); v.draw(Canvas(b))
             File(p, "16-voices.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
         }
-        press("使用"); assertEquals("matcha", Prefs.get(app).voice); assertEquals("Matcha", a.findViewById<TextView>(R.id.voice).text)
+        press("使用"); assertEquals("zipvoice:0", Prefs.get(app).voice); assertEquals("ZipVoice 低沉男声", a.findViewById<TextView>(R.id.voice).text)
 
         // 删掉正在用的声音：换成剩下的那个；全部删掉就回到系统引擎
         buttons().filter { it.text == "删除" }[1].performClick(); main.idle(); dialog().getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick(); main.idle()
-        assertFalse(offline.installed("matcha")); assertEquals("chaowen", Prefs.get(app).voice)
+        assertFalse(offline.installed("zipvoice")); assertEquals("chaowen", Prefs.get(app).voice)
         a.findViewById<View>(R.id.voice).performClick(); main.idle(); press("删除"); dialog().getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick(); main.idle()
         assertEquals("", Prefs.get(app).engine)
+    }
+
+    @Test fun fewSpeakersShowOnOnePage() {
+        val offline = OfflineVoices.get(app)
+        File(offline.dir("roles"), ".ready").apply { parentFile!!.mkdirs() }.createNewFile()
+        val p = Prefs.get(app); p.engine = app.packageName
+        val a = reader(import().id)
+        fun dialog() = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()
+        fun find(v: View, label: String): View? = if (v is Button && v.isShown && v.text.toString() == label) v else if (v is ViewGroup) (0 until v.childCount).firstNotNullOfOrNull { find(v.getChildAt(it), label) } else null
+        a.findViewById<View>(R.id.voice).performClick(); main.idle()
+        find(dialog().window!!.decorView, "选声音")!!.performClick(); main.idle()
+        assertEquals(listOf("一", "二", "三", "四", "五"), shadowOf(dialog()).items.map { it.toString() })
+        assertNull(find(dialog().window!!.decorView, "看女声")); assertNull(find(dialog().window!!.decorView, "看男声"))
+        shadowOf(dialog()).clickOnItem(4); main.idle()
+        assertEquals("roles:4", p.voice); assertEquals("角色声 五", a.findViewById<TextView>(R.id.voice).text)
+        offline.delete("roles")
+    }
+
+    @Test fun samplesSpeakerWhilePaused() {
+        val offline = OfflineVoices.get(app)
+        File(offline.dir("roles"), ".ready").apply { parentFile!!.mkdirs() }.createNewFile()
+        for (id in offline.find("roles")!!.ids) ShadowTextToSpeech.addVoice(android.speech.tts.Voice(id, java.util.Locale.SIMPLIFIED_CHINESE, 400, 300, false, emptySet()))
+        val p = Prefs.get(app); p.engine = app.packageName; p.voice = "roles:0"
+        val a = reader(import().id)
+        a.touch(0.9f); a.touch(0.5f); a.tap(R.id.btn_listen)
+        val probe = ShadowTextToSpeech.getLastTextToSpeechInstance().also { shadowOf(it).onInitListener.onInit(TextToSpeech.SUCCESS); main.idle() }
+        startService(); settle { Listening.end > 0 }
+        fun pick(i: Int) {
+            a.findViewById<View>(R.id.voice).performClick(); main.idle()
+            val root = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog().window!!.decorView
+            val views = ArrayList<View>().also { root.findViewsWithText(it, "选声音", View.FIND_VIEWS_WITH_TEXT) }
+            views.first { it is Button }.performClick(); main.idle()
+            shadowOf(org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()).clickOnItem(i); main.idle()
+        }
+        pick(1); assertTrue(Listening.playing); assertNull("正在读书时不插播试听", shadowOf(probe).lastSpokenText)
+        service!!.get().pause()
+        pick(2); assertNotNull(shadowOf(probe).lastSpokenText); assertEquals("roles:2", probe.voice?.name ?: shadowOf(probe).currentVoice?.name)
+        offline.delete("roles")
+    }
+
+    @Test fun retiredVoiceFallsBackAndFreesSpace() {
+        val dir = File(app.noBackupFilesDir, "voices/matcha").apply { mkdirs() }; File(dir, ".ready").createNewFile(); File(dir, "m.onnx").writeBytes(ByteArray(99))
+        val p = Prefs.get(app); p.engine = app.packageName; p.voice = "matcha"
+        OfflineVoices::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, null)
+        assertFalse(OfflineVoices.get(app).installed("matcha"))
+        for (i in 1..100) if (dir.exists()) Thread.sleep(20)
+        assertFalse(dir.exists())
+        val a = reader(import().id)
+        assertEquals("", p.engine); assertEquals("", p.voice); assertTrue(a.findViewById<TextView>(R.id.engine).text.startsWith("跟随系统"))
+        assertEquals("原来的离线人声已经去掉，先改用系统语音", org.robolectric.shadows.ShadowToast.getTextOfLatestToast())
     }
 
     @Test fun choosesSpeakerInsideAPack() {
