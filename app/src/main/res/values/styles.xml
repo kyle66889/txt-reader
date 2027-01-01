@@ -4,6 +4,7 @@
     <color name="ink">#24211D</color>
     <color name="dim">#8B857B</color>
     <color name="surface">#EBE6DC</color>
+    <color name="card">#FFFFFF</color>
     <style name="Dialogs" parent="android:Theme.Material.Light.Dialog.Alert"><item name="android:colorAccent">@color/brand</item></style>
     <style name="App" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:colorAccent">@color/brand</item>

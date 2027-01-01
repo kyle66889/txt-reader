@@ -21,7 +21,7 @@ import java.util.concurrent.ConcurrentHashMap
  * 运行书源里的 JS。书源来自网上，脚本不可信：只能碰到 [JavaBridge] 里列出的方法，
  * 不能访问其他 Java 类，也不能读写手机上的文件；运行时间有上限。
  */
-class Js(private val lib: String?, private val send: (Request, Boolean) -> Response, private val headers: Map<String, String>) {
+class Js(private val lib: String?, private val send: (Request, Boolean) -> Response, private val headers: Map<String, String>, private val owner: String) {
     private var scope: ScriptableObject? = null
 
     @Synchronized fun eval(code: String, input: Any?, rules: Rules): Any? {
@@ -30,27 +30,25 @@ class Js(private val lib: String?, private val send: (Request, Boolean) -> Respo
             // 规则里的脚本会互相嵌套调用，时限从最外层算起
             if (cx.getThreadLocal(DEADLINE) == null) cx.putThreadLocal(DEADLINE, System.currentTimeMillis() + limit)
             val root = scope ?: cx.initSafeStandardObjects().also { s ->
-                if (!lib.isNullOrBlank() && !lib.trimStart().startsWith("{")) cx.evaluateString(s, lib, "jsLib", 1, null)
-                scope = s
+                packages(cx, s)
                 cx.evaluateString(s, PRELUDE, "prelude", 1, null)
+                libraries().forEach { cx.evaluateString(s, it, "jsLib", 1, null) }
+                scope = s
             }
             // 每次运行用新的作用域，变量不会互相影响
             val s = cx.newObject(root).apply { prototype = root; parentScope = null }
             fun put(k: String, v: Any?) = ScriptableObject.putProperty(s, k, toJs(cx, s, v))
             for ((k, v) in rules.scope.bindings) put(k, v)
-            put("cookie", CookieBridge)
+            put("cookie", CookieBridge(owner))
             put("cache", CacheBridge)
-            val jsoup = cx.newObject(s).also { o -> ScriptableObject.putProperty(o, "jsoup", cx.newObject(s).also { ScriptableObject.putProperty(it, "Jsoup", Context.javaToJS(JsoupBridge, s)) }) }
-            put("org", jsoup)
-            put("Packages", cx.newObject(s).also { ScriptableObject.putProperty(it, "org", jsoup) })
             put("result", input)
             put("baseUrl", rules.baseUrl)
-            ScriptableObject.putProperty(s, "java", Context.javaToJS(JavaBridge(rules, input, send, headers, s), s))
+            ScriptableObject.putProperty(s, "java", Context.javaToJS(JavaBridge(rules, input, send, headers, s, owner), s))
             for (k in listOf("book", "chapter")) (ScriptableObject.getProperty(s, k) as? NativeObject)?.let { ScriptableObject.callMethod(cx, root, "__variables", arrayOf(it, ScriptableObject.getProperty(s, "java"))) }
             val out = try { cx.evaluateString(s, code, "rule", 1, null) } catch (e: EvaluatorException) {
-                // 有的规则直接写 return
-                if (!RETURN.containsMatchIn(code) || "return" !in e.message.orEmpty()) throw e
-                cx.evaluateString(s, "(function(){$code\n}).call(this)", "rule", 1, null)
+                // 有的规则直接写 return，放进函数里再试；还是不行就报原来的错
+                if (!RETURN.containsMatchIn(code)) throw e
+                try { cx.evaluateString(s, "(function(){$code\n}).call(this)", "rule", 1, null) } catch (again: EvaluatorException) { throw e }
             }
             return fromJs(cx, s, out)
         } catch (e: WrappedException) {
@@ -64,6 +62,27 @@ class Js(private val lib: String?, private val send: (Request, Boolean) -> Respo
         } catch (e: OutOfMemoryError) {
             throw RuleException("书源脚本占用内存太多")
         } finally { Context.exit() }
+    }
+
+    /** jsLib 可以是脚本，也可以是 {"名字": "网址"}，后一种要先下载公共库 */
+    private fun libraries(): List<String> {
+        val t = lib?.trim().orEmpty()
+        if (t.isEmpty()) return emptyList()
+        val o = (if (t.startsWith("{")) runCatching { JSONObject(t) }.getOrNull() else null) ?: return listOf(t)
+        return o.keys().asSequence().map { o.optString(it) }.filter { it.startsWith("http", true) }.map { u -> downloaded.getOrPut(u) { send(Request(u), true).body() } }.toList()
+    }
+
+    /** Packages.… 和 JavaImporter 能用到的类：只有 [CLASSES] 里这些计算用的，没有文件、网络、反射、线程 */
+    private fun packages(cx: Context, root: ScriptableObject) {
+        val top = cx.newObject(root)
+        for ((name, target) in CLASSES) {
+            val path = name.split(".")
+            var at = top
+            for (p in path.dropLast(1)) at = ScriptableObject.getProperty(at, p) as? Scriptable ?: cx.newObject(root).also { ScriptableObject.putProperty(at, p, it) }
+            ScriptableObject.putProperty(at, path.last(), if (target is Class<*>) NativeJavaClass(root, target) else Context.javaToJS(target, root))
+        }
+        ScriptableObject.putProperty(root, "Packages", top)
+        ScriptableObject.putProperty(root, "org", ScriptableObject.getProperty(top, "org"))
     }
 
     private fun toJs(cx: Context, s: Scriptable, v: Any?): Any? = when (v) {
@@ -93,6 +112,8 @@ class Js(private val lib: String?, private val send: (Request, Boolean) -> Respo
     companion object {
         @Volatile private var limit = 40_000L
         private const val DEADLINE = "deadline"
+        private val downloaded = ConcurrentHashMap<String, String>()
+        internal fun extend(ms: Long) { Context.getCurrentContext()?.let { cx -> (cx.getThreadLocal(DEADLINE) as? Long)?.let { cx.putThreadLocal(DEADLINE, it + ms) } } }
         private val factory = object : ContextFactory() {
             override fun makeContext(): Context = super.makeContext().apply {
                 optimizationLevel = -1 // Android 上不能生成字节码
@@ -104,26 +125,47 @@ class Js(private val lib: String?, private val send: (Request, Boolean) -> Respo
             }
             override fun observeInstructionCount(cx: Context, n: Int) { if (System.currentTimeMillis() > (cx.getThreadLocal(DEADLINE) as? Long ?: Long.MAX_VALUE)) throw TimeUp() }
         }
-        /** book、chapter 的 getVariable / putVariable 和 java.get / java.put 存在同一处 */
         private val RETURN = Regex("\\breturn\\b")
+        /** book、chapter 的 getVariable / putVariable 和 java.get / java.put 存在同一处 */
         private const val PRELUDE = "[['size', function () { return this.length }], ['get', function (i) { return this[i] }], ['toArray', function () { return this }], ['isEmpty', function () { return this.length == 0 }]]" +
             ".forEach(function (p) { Object.defineProperty(Array.prototype, p[0], { value: p[1], enumerable: false }) });" +
+            "function JavaImporter() { var o = {}; o.importPackage = function () { for (var i = 0; i < arguments.length; i++) for (var k in arguments[i]) o[k] = arguments[i][k] };" +
+            "o.importClass = function () { for (var i = 0; i < arguments.length; i++) o[__name(arguments[i], Packages)] = arguments[i] };" +
+            "for (var i = 0; i < arguments.length; i++) if (arguments[i]) __name(arguments[i], Packages) ? o.importClass(arguments[i]) : o.importPackage(arguments[i]); return o }" +
+            "function __name(c, p) { for (var k in p) { if (p[k] === c) return /^[A-Z]/.test(k) ? k : null; if (!/^[A-Z]/.test(k)) { var n = __name(c, p[k]); if (n) return n } } return null }" +
             "function __variables(o, java) { o.getVariable = function (k) { return k == null ? '' : java.get(String(k)) }; o.putVariable = function (k, v) { return java.put(String(k), v) } }"
-        private val open = listOf(JavaBridge::class, ScriptResponse::class, SourceBridge::class, CookieBridge::class, CacheBridge::class, JsoupBridge::class).mapTo(HashSet()) { it.java.name }
-        private val shutter = ClassShutter { n -> n in open || n == "java.lang.Object" || n.startsWith("org.jsoup.nodes.") || n.startsWith("org.jsoup.select.") }
+        private val open = listOf(JavaBridge::class, ScriptResponse::class, SourceBridge::class, CookieBridge::class, CacheBridge::class, JsoupBridge::class, SymmetricCrypto::class, ThreadBridge::class, DigestBridge::class, DigestBridge.Companion::class, ZipBridge::class, TextBridge::class, KeyBridge::class, KeyBridge.Companion::class).mapTo(HashSet()) { it.java.name }
+        private val CLASSES: Map<String, Any> = mapOf(
+            "org.jsoup.Jsoup" to JsoupBridge, "org.jsoup.nodes.Document" to Document::class.java, "org.jsoup.nodes.Element" to Element::class.java, "org.jsoup.nodes.TextNode" to org.jsoup.nodes.TextNode::class.java,
+            "org.jsoup.select.Elements" to Elements::class.java, "org.jsoup.parser.Parser" to TextBridge,
+            "java.lang.String" to String::class.java as Any, "java.lang.StringBuilder" to StringBuilder::class.java, "java.lang.Integer" to Class.forName("java.lang.Integer"), "java.lang.Long" to Class.forName("java.lang.Long"), "java.lang.Thread" to ThreadBridge,
+            "java.util.Arrays" to java.util.Arrays::class.java, "java.util.ArrayList" to java.util.ArrayList::class.java, "java.util.HashMap" to java.util.HashMap::class.java,
+            "java.util.Base64" to java.util.Base64::class.java, "java.util.UUID" to UUID::class.java, "java.math.BigInteger" to java.math.BigInteger::class.java,
+            "java.net.URLEncoder" to URLEncoder::class.java, "java.net.URLDecoder" to java.net.URLDecoder::class.java, "java.nio.charset.Charset" to TextBridge,
+            "java.io.ByteArrayOutputStream" to java.io.ByteArrayOutputStream::class.java, "java.io.ByteArrayInputStream" to java.io.ByteArrayInputStream::class.java,
+            "java.util.zip.GZIPInputStream" to java.util.zip.GZIPInputStream::class.java, "java.util.zip.Inflater" to java.util.zip.Inflater::class.java,
+            "java.security.MessageDigest" to DigestBridge.Companion, "android.util.Base64" to Base64::class.java, "android.text.TextUtils" to TextBridge,
+            "javax.crypto.Cipher" to javax.crypto.Cipher::class.java, "javax.crypto.spec.SecretKeySpec" to javax.crypto.spec.SecretKeySpec::class.java,
+            "javax.crypto.SecretKeyFactory" to KeyBridge.Companion, "javax.crypto.spec.DESKeySpec" to javax.crypto.spec.DESKeySpec::class.java, "javax.crypto.spec.DESedeKeySpec" to javax.crypto.spec.DESedeKeySpec::class.java,
+            "javax.crypto.spec.IvParameterSpec" to javax.crypto.spec.IvParameterSpec::class.java, "javax.crypto.spec.GCMParameterSpec" to javax.crypto.spec.GCMParameterSpec::class.java,
+            "cn.hutool.core.util.ZipUtil" to ZipBridge, "cn.hutool.crypto.digest.DigestUtil" to DigestBridge.Companion,
+        )
+        private val plain = CLASSES.values.mapNotNullTo(HashSet()) { (it as? Class<*>)?.name } + listOf("java.util.Base64\$Encoder", "java.util.Base64\$Decoder", "java.util.Arrays\$ArrayList")
+        private val shutter = ClassShutter { n -> n in open || n in plain || n == "java.lang.Object" || n.startsWith("org.jsoup.nodes.") || n.startsWith("org.jsoup.select.") }
     }
 }
 
 /** 脚本里 java.get / java.post / java.connect 的返回值 */
 @Suppress("unused")
-class ScriptResponse(private val r: Response) {
+class ScriptResponse internal constructor(private val r: Response, private val owner: String) {
     fun body(): String = r.body()
     fun url(): String = r.url
     fun code(): Int = r.code
     fun statusCode(): Int = r.code
     fun header(name: String): String? = r.header(name)
     fun headers(name: String): String? = r.header(name)
-    fun cookie(name: String): String? = Http.cookie(r.url, name)
+    fun cookie(name: String): String? = if (Browser.locked(r.url, owner)) null else Http.cookie(r.url, name)
+    fun headers(): Any = Context.getCurrentContext().let { cx -> cx.newObject(ScriptRuntime.getTopCallScope(cx)).also { o -> for ((k, v) in r.headers) for (n in setOf(k, k.lowercase())) ScriptableObject.putProperty(o, n, v) } }
     fun raw() = this
     fun request() = this
     override fun toString() = r.body()
@@ -131,14 +173,14 @@ class ScriptResponse(private val r: Response) {
 
 /** 脚本里的 java 对象，方法名沿用 Legado 书源的约定 */
 @Suppress("unused", "FunctionName")
-class JavaBridge internal constructor(private var rules: Rules, private var content: Any?, private val send: (Request, Boolean) -> Response, private val headers: Map<String, String>, private val scope: Scriptable) {
+class JavaBridge internal constructor(private var rules: Rules, private var content: Any?, private val send: (Request, Boolean) -> Response, private val headers: Map<String, String>, private val scope: Scriptable, private val owner: String) {
     private fun request(url: Any?) = Request.parse(Rules.resolve(rules.baseUrl, Rules.text(url)), headers)
     private fun map(h: Any?): Map<String, String> = (h as? Map<*, *>)?.entries?.associate { it.key.toString() to it.value.toString() } ?: emptyMap()
 
     fun ajax(url: Any?): String = send(request((url as? List<*>)?.firstOrNull() ?: url), true).body()
-    fun connect(url: String) = ScriptResponse(send(request(url), true))
-    fun get(url: String, h: Any?) = ScriptResponse(send(Request(Request.encode(url, null), headers = headers + map(h)), false))
-    fun post(url: String, body: String, h: Any?) = ScriptResponse(send(Request(Request.encode(url, null), "POST", headers + map(h), body), false))
+    fun connect(url: String) = ScriptResponse(send(request(url), true), owner)
+    fun get(url: String, h: Any?) = ScriptResponse(send(Request(Request.encode(url, null), headers = headers + map(h)), false), owner)
+    fun post(url: String, body: String, h: Any?) = ScriptResponse(send(Request(Request.encode(url, null), "POST", headers + map(h), body), false), owner)
 
     fun get(key: String): String = rules.scope.vars[key].orEmpty()
     fun put(key: String, value: Any?): String = Rules.text(value).also { rules.scope.vars[key] = it }
@@ -157,43 +199,84 @@ class JavaBridge internal constructor(private var rules: Rules, private var cont
     private fun jsList(l: List<String>): Any = Context.getCurrentContext().newArray(scope, l.toTypedArray<Any>())
 
     fun base64Encode(s: String): String = Base64.encodeToString(s.toByteArray(), Base64.NO_WRAP)
-    fun base64Decode(s: String): String = String(Base64.decode(s, Base64.DEFAULT))
+    fun base64Decode(s: String): String = String(Crypto.unbase64(s))
     fun md5Encode(s: String): String = MessageDigest.getInstance("MD5").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
     fun md5Encode16(s: String): String = md5Encode(s).substring(8, 24)
     fun encodeURI(s: String): String = URLEncoder.encode(s, "UTF-8")
     fun encodeURI(s: String, enc: String): String = URLEncoder.encode(s, enc)
+    fun base64Decode(s: String, charset: String): String = String(Crypto.unbase64(s), charset(charset))
+    fun base64Decode(s: String, flags: Int): String = String(Base64.decode(s, flags))
     fun timeFormat(ms: Double): String = SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.CHINA).format(Date(ms.toLong()))
     fun htmlFormat(s: String): String = WebText.plain(s)
     fun timeFormatUTC(ms: Double, format: String, offset: Int): String = SimpleDateFormat(format, Locale.CHINA).apply { timeZone = java.util.SimpleTimeZone(offset, "UTC") }.format(Date(ms.toLong()))
-    fun hexDecodeToString(s: String): String = String(ByteArray(s.length / 2) { s.substring(it * 2, it * 2 + 2).toInt(16).toByte() })
-    fun toNumChapter(s: String?): String? = s?.let { t -> NUMBER.replace(t) { m -> m.groupValues[1] + (number(m.groupValues[2]) ?: m.groupValues[2]) + m.groupValues[3] } }
+    fun hexDecodeToString(s: String): String = String(Crypto.unhex(s))
+    fun hexDecodeToByteArray(s: String): ByteArray = Crypto.unhex(s)
+    fun hexEncodeToString(s: String): String = Crypto.hex(s.toByteArray())
+    fun base64DecodeToByteArray(s: String): ByteArray = Crypto.unbase64(s)
+    fun base64DecodeToByteArray(s: String, flags: Int): ByteArray = Base64.decode(s, flags)
+    fun strToBytes(s: String): ByteArray = s.toByteArray()
+    fun strToBytes(s: String, charset: String): ByteArray = s.toByteArray(charset(charset))
+    fun bytesToStr(b: Any?): String = String(Crypto.bytes(b))
+    fun bytesToStr(b: Any?, charset: String): String = String(Crypto.bytes(b), charset(charset))
+
+    fun createSymmetricCrypto(transformation: String, key: Any?, iv: Any?) = SymmetricCrypto(transformation, Crypto.bytes(key), iv?.let { Crypto.bytes(it) })
+    fun createSymmetricCrypto(transformation: String, key: Any?) = createSymmetricCrypto(transformation, key, null)
+    fun aesDecodeToString(s: String, key: String, t: String, iv: String): String = createSymmetricCrypto(t, key, iv).decryptStr(s)
+    fun aesDecodeToByteArray(s: String, key: String, t: String, iv: String): ByteArray = createSymmetricCrypto(t, key, iv).decrypt(s)
+    fun aesBase64DecodeToString(s: String, key: String, t: String, iv: String): String = createSymmetricCrypto(t, key, iv).decryptStr(Crypto.unbase64(s))
+    fun aesBase64DecodeToByteArray(s: String, key: String, t: String, iv: String): ByteArray = createSymmetricCrypto(t, key, iv).decrypt(Crypto.unbase64(s))
+    fun aesEncodeToString(s: String, key: String, t: String, iv: String): String = String(createSymmetricCrypto(t, key, iv).encrypt(s))
+    fun aesEncodeToBase64String(s: String, key: String, t: String, iv: String): String = createSymmetricCrypto(t, key, iv).encryptBase64(s)
+    fun desDecodeToString(s: String, key: String, t: String, iv: String): String = aesDecodeToString(s, key, t, iv)
+    fun desBase64DecodeToString(s: String, key: String, t: String, iv: String): String = aesBase64DecodeToString(s, key, t, iv)
+    fun desEncodeToBase64String(s: String, key: String, t: String, iv: String): String = aesEncodeToBase64String(s, key, t, iv)
+    fun tripleDESEncodeBase64Str(s: String, key: String, mode: String, padding: String, iv: String): String = createSymmetricCrypto("DESede/$mode/$padding", key, iv).encryptBase64(s)
+    fun tripleDESDecodeStr(s: String, key: String, mode: String, padding: String, iv: String): String = createSymmetricCrypto("DESede/$mode/$padding", key, iv).decryptStr(s)
+    fun digestHex(s: String, algorithm: String): String = Crypto.hex(Crypto.digest(s, algorithm))
+    fun digestBase64Str(s: String, algorithm: String): String = Crypto.base64(Crypto.digest(s, algorithm))
+    fun HMacHex(s: String, algorithm: String, key: String): String = Crypto.hex(Crypto.hmac(s, algorithm, key))
+    fun HMacBase64(s: String, algorithm: String, key: String): String = Crypto.base64(Crypto.hmac(s, algorithm, key))
+
+    fun toURL(url: String): Any = toURL(url, null)
+    fun toURL(url: String, base: String?): Any = java.net.URL(Rules.resolve(base ?: rules.baseUrl, url)).let { u ->
+        val cx = Context.getCurrentContext()
+        cx.newObject(scope).also { o ->
+            fun set(k: String, v: Any?) = ScriptableObject.putProperty(o, k, v)
+            set("href", u.toString()); set("protocol", u.protocol + ":"); set("host", u.authority); set("hostname", u.host); set("origin", "${u.protocol}://${u.authority}"); set("pathname", u.path); set("search", u.query?.let { "?$it" }.orEmpty())
+            set("searchParams", cx.newObject(scope).also { q -> u.query?.split("&")?.forEach { p -> ScriptableObject.putProperty(q, p.substringBefore("="), java.net.URLDecoder.decode(p.substringAfter("=", ""), "UTF-8")) } })
+        }
+    }
+    fun getCookie(url: String): String = CookieBridge(owner).getCookie(url)
+    fun getCookie(url: String, key: String?): String = if (key == null) getCookie(url) else CookieBridge(owner).getKey(url, key)
+    fun urlEncode(s: String): String = encodeURI(s)
+    fun toNumChapter(s: String?): String? = s?.let { ChineseNumber.inTitle(it) }
     fun t2s(s: String): String = convert("Traditional-Simplified", s)
     fun s2t(s: String): String = convert("Simplified-Traditional", s)
     private fun convert(id: String, s: String) = if (android.os.Build.VERSION.SDK_INT >= 29) android.icu.text.Transliterator.getInstance(id).transliterate(s) else s
     fun ajaxAll(urls: Any?): Any = Context.getCurrentContext().newArray(scope, (urls as? List<*>).orEmpty().map { Context.javaToJS(connect(Rules.text(it)), scope) }.toTypedArray())
-    fun head(url: String, h: Any?) = ScriptResponse(send(Request(Request.encode(url, null), "HEAD", headers + map(h)), false))
+    fun head(url: String, h: Any?) = ScriptResponse(send(Request(Request.encode(url, null), "HEAD", headers + map(h)), false), owner)
     fun getWebViewUA(): String = Http.AGENT
     fun getSource(): Any? = rules.scope.bindings["source"]
-    fun webView(html: Any?, url: Any?, js: Any?): String = throw RuleException("这个书源要用浏览器打开网页，暂不支持")
-    fun startBrowser(url: Any?, title: Any?): Any? = throw RuleException("这个网站要先在浏览器里验证，暂不支持")
+    fun webView(html: Any?, url: Any?, js: Any?): String = browse(html, url, js, null)
+    fun webView(html: Any?, url: Any?, js: Any?, cache: Boolean): String = browse(html, url, js, null)
+    fun webViewGetSource(html: Any?, url: Any?, js: Any?, regex: String): String = browse(html, url, js, regex)
+    private fun text(v: Any?) = unwrap(v)?.takeIf { it !is Undefined }?.toString()?.takeIf { it.isNotBlank() }
+    private fun browse(html: Any?, url: Any?, js: Any?, regex: String?): String {
+        val q = text(url)?.let { request(it) } ?: Request(rules.baseUrl.substringBefore(","), headers = headers)
+        val start = System.currentTimeMillis()
+        // 等网页打开的时间不算在脚本的运行时限里
+        q.owner = owner
+        try { return Browser.load(q, text(html), text(js), regex?.let { Regex(it) }).html } finally { Js.extend(System.currentTimeMillis() - start) }
+    }
+    /** 验证和登录只能由用户自己做：先停下来提示，用户打开网站完成后再重试 */
+    fun startBrowser(url: Any?, title: Any?): Any? = throw VerifyException(text(url)?.let { Rules.resolve(rules.baseUrl, it) } ?: rules.baseUrl)
+    fun startBrowserAwait(url: Any?, title: Any?, refetch: Any?): Any? = startBrowser(url, title)
+    fun getVerificationCode(url: Any?): String { startBrowser(rules.baseUrl, null); return "" }
     fun startBrowserAwait(url: Any?, title: Any?): Any? = startBrowser(url, title)
     fun randomUUID(): String = UUID.randomUUID().toString()
     fun log(v: Any?): Any? { Log.d("TingshuSource", Rules.text(v).take(300)); return v }
     fun toast(v: Any?) { log(v) }
     fun longToast(v: Any?) { log(v) }
-
-    private companion object {
-        val NUMBER = Regex("(第\\s*)([零〇一二两三四五六七八九十百千万]+)(\\s*[章节回卷])")
-        fun number(s: String): Int? {
-            var total = 0; var part = 0; var digit = 0
-            for (c in s) when (c) {
-                '十', '百', '千' -> { part += (if (digit == 0) 1 else digit) * when (c) { '十' -> 10; '百' -> 100; else -> 1000 }; digit = 0 }
-                '万' -> { total += (part + digit) * 10_000; part = 0; digit = 0 }
-                else -> digit = digit * (if (part == 0) 10 else 1) + when (c) { '零', '〇' -> 0; '两' -> 2; else -> "一二三四五六七八九".indexOf(c) + 1 }
-            }
-            return (total + part + digit).takeIf { it > 0 }
-        }
-    }
 }
 
 /** 脚本里的 source 对象。应用不支持登录，和登录有关的一律返回空 */
@@ -214,20 +297,27 @@ class SourceBridge internal constructor(s: BookSource) {
     fun setVariable(v: Any?) { memory["\u0000"] = Rules.text(v) }
     fun get(k: String): String = memory[k].orEmpty()
     fun put(k: String, v: Any?): String = Rules.text(v).also { memory[k] = it }
+    // 脚本自己弹出的登录表单还没有做；没登录时返回空，书源就按游客处理
     fun getLoginHeader(): String? = null
     fun getLoginInfo(): String? = null
+    fun getLoginInfoMap(): Any? = Context.getCurrentContext().evaluateString(ScriptRuntime.getTopCallScope(Context.getCurrentContext()), "({ get: function () { return null } })", "login", 1, null)
+    fun getLoginHeaderMap(): Any? = getLoginInfoMap()
+    fun removeLoginHeader() = Unit
+    fun removeLoginInfo() = Unit
+    fun getSource() = this
 
     private companion object { val saved = ConcurrentHashMap<String, ConcurrentHashMap<String, String>>() }
 }
 
 /** 脚本里的 cookie 对象，只管本应用搜书时收到的 cookie，退出应用就没了 */
 @Suppress("unused")
-object CookieBridge {
-    fun getCookie(url: String): String = Http.cookies(url).joinToString("; ") { "${it.name}=${it.value}" }
-    fun getKey(url: String, key: String): String = Http.cookie(url, key).orEmpty()
-    fun setCookie(url: String, cookie: String?) = Http.setCookies(url, cookie.orEmpty())
+class CookieBridge internal constructor(private val owner: String) {
+    private fun ok(url: String) = !Browser.locked(if (url.startsWith("http", true)) url else "http://$url", owner)
+    fun getCookie(url: String): String = if (!ok(url)) "" else Http.cookies(url).joinToString("; ") { "${it.name}=${it.value}" }
+    fun getKey(url: String, key: String): String = if (ok(url)) Http.cookie(url, key).orEmpty() else ""
+    fun setCookie(url: String, cookie: String?) { if (ok(url)) Http.setCookies(url, cookie.orEmpty()) }
     fun replaceCookie(url: String, cookie: String?) = setCookie(url, cookie)
-    fun removeCookie(url: String) = Http.clearCookies(url)
+    fun removeCookie(url: String) { if (ok(url)) Http.clearCookies(url) }
 }
 
 /** 脚本里的 cache 对象，只存在内存里 */
@@ -249,4 +339,47 @@ object JsoupBridge {
     fun parse(html: String): Document = Jsoup.parse(html)
     fun parse(html: String, base: String): Document = Jsoup.parse(html, base)
     fun parseBodyFragment(html: String): Document = Jsoup.parseBodyFragment(html)
+}
+
+/** Packages 里不能直接放开的类，只提供其中安全的几个方法 */
+@Suppress("unused")
+object ThreadBridge { fun sleep(ms: Double) = Thread.sleep(ms.toLong().coerceIn(0, 5_000)) }
+
+@Suppress("unused")
+class DigestBridge private constructor(private val name: String) {
+    private val out = java.io.ByteArrayOutputStream()
+    fun update(v: Any?) = out.write(Crypto.bytes(v))
+    fun digest(): ByteArray = Crypto.digest(out.toByteArray(), name).also { out.reset() }
+    fun digest(v: Any?): ByteArray { update(v); return digest() }
+
+    companion object {
+        fun getInstance(name: String) = DigestBridge(name)
+        fun md5Hex(v: Any?): String = Crypto.hex(Crypto.digest(v, "MD5"))
+        fun sha256Hex(v: Any?): String = Crypto.hex(Crypto.digest(v, "SHA-256"))
+        fun sha1Hex(v: Any?): String = Crypto.hex(Crypto.digest(v, "SHA-1"))
+        fun md5(v: Any?): ByteArray = Crypto.digest(v, "MD5")
+    }
+}
+
+@Suppress("unused")
+class KeyBridge private constructor(private val name: String) {
+    fun generateSecret(k: Any?) = javax.crypto.spec.SecretKeySpec(when (k) { is javax.crypto.spec.DESKeySpec -> k.key; is javax.crypto.spec.DESedeKeySpec -> k.key; is javax.crypto.spec.SecretKeySpec -> k.encoded; else -> throw RuleException("不认识的密钥") }, name)
+    companion object { fun getInstance(name: String) = KeyBridge(name) }
+}
+
+@Suppress("unused")
+object ZipBridge {
+    fun unGzip(v: Any?): ByteArray = java.util.zip.GZIPInputStream(java.io.ByteArrayInputStream(Crypto.bytes(v))).use { i ->
+        val out = java.io.ByteArrayOutputStream(); val buf = ByteArray(8192)
+        while (true) { val n = i.read(buf); if (n < 0) break; out.write(buf, 0, n); if (out.size() > 12 shl 20) throw RuleException("内容太大") }
+        out.toByteArray()
+    }
+    fun unGzip(v: Any?, charset: String): String = String(unGzip(v), charset(charset))
+}
+
+@Suppress("unused")
+object TextBridge {
+    fun isEmpty(s: Any?): Boolean = s == null || s.toString().isEmpty()
+    fun forName(name: String): String = name
+    fun unescapeEntities(s: String, attribute: Boolean): String = org.jsoup.parser.Parser.unescapeEntities(s, attribute)
 }

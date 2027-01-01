@@ -123,6 +123,8 @@ class TtsService : Service() {
         }
     }
 
+    fun forget() { halt(); loadGen++; book = null; text = null }
+
     fun toggle() = if (wantPlay) pause() else play()
 
     fun play() {

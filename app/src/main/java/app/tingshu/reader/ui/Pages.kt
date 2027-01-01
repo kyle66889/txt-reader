@@ -65,7 +65,7 @@ class Paginator(val book: Book, private val onReady: (Int) -> Unit) {
         cache[i]?.let { return it }
         val text = book.ready(i)
         if (text == null) fetch(i)
-        return build(i, style!!, text ?: ChapterText(failed[i]?.let { "没有取到这一章：$it\n\n点一下屏幕中间重试" } ?: "正在加载…", 0), text == null).also { put(it) }
+        return build(i, style!!, text ?: ChapterText(failed[i]?.let { "没有取到这一章：$it\n\n点一下屏幕中间重试，也可以在上方菜单里换源" } ?: "正在加载…", 0), text == null).also { put(it) }
     }
 
     /** 当前章下载失败时重新下载；返回 false 表示没有失败 */

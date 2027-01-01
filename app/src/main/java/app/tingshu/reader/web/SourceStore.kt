@@ -89,12 +89,12 @@ class SourceStore private constructor(context: Context) : SQLiteOpenHelper(conte
             if (list.isEmpty()) return
             val done = AtomicInteger()
             val pool = Executors.newFixedThreadPool(minOf(32, list.size))
-            for (k in list) pool.execute {
-                if (!cancelled()) get(k)?.let { results[k] = probe(it, timeout) }
-                progress(done.incrementAndGet(), list.size, again)
-            }
-            pool.shutdown()
-            while (!pool.awaitTermination(300, TimeUnit.MILLISECONDS)) if (cancelled()) { pool.shutdownNow(); return }
+            val slow = Executors.newFixedThreadPool(Browser.SLOTS)
+            val left = java.util.concurrent.CountDownLatch(list.size)
+            fun one(k: String, s: BookSource?) { if (!cancelled() && s != null) results[k] = runCatching { probe(s, timeout) }.getOrElse { SourceState.EMPTY to "规则出错" }; progress(done.incrementAndGet(), list.size, again); left.countDown() }
+            for (k in list) pool.execute { val s = if (cancelled()) null else get(k); if (s?.browserSearch == true) runCatching { slow.execute { one(k, s) } } else one(k, s) }
+            while (!left.await(300, TimeUnit.MILLISECONDS)) if (cancelled()) break
+            if (cancelled()) { pool.shutdownNow(); slow.shutdownNow() } else { pool.shutdown(); slow.shutdown() }
         }
         run(keys, 8_000, false)
         if (!cancelled()) run(results.filterValues { it.first == SourceState.DEAD }.keys.toList(), 12_000, true)
@@ -125,9 +125,10 @@ class SourceStore private constructor(context: Context) : SQLiteOpenHelper(conte
 
     /** 搜索不行时再看网站首页：首页也没有响应才算打不开 */
     private fun home(s: BookSource, timeout: Int, why: String): Pair<SourceState, String> = try {
-        Http.fetch(Request.parse(s.base), timeout); SourceState.EMPTY to why
+        Http.fetch(Request.parse(s.base).also { it.owner = s.key }, timeout); SourceState.EMPTY to why
     } catch (e: HttpException) {
         if (e.code in listOf(404, 410) || e.code >= 500) SourceState.DEAD to e.message!! else SourceState.EMPTY to why
+    } catch (e: VerifyException) { SourceState.EMPTY to e.message!! // 网站还在，只是要验证
     } catch (e: Exception) {
         SourceState.DEAD to reason(e)
     }
@@ -136,6 +137,6 @@ class SourceStore private constructor(context: Context) : SQLiteOpenHelper(conte
 
     companion object {
         @Volatile private var instance: SourceStore? = null
-        fun get(context: Context) = instance ?: synchronized(this) { instance ?: SourceStore(context.applicationContext).also { instance = it } }
+        fun get(context: Context) = instance ?: synchronized(this) { instance ?: SourceStore(context.applicationContext).also { instance = it; Browser.init(context) } }
     }
 }

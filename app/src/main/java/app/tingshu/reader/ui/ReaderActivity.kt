@@ -23,6 +23,7 @@ import app.tingshu.reader.R
 import app.tingshu.reader.data.*
 import app.tingshu.reader.tts.Listening
 import app.tingshu.reader.voice.OfflineVoices
+import app.tingshu.reader.web.WebBook
 import java.util.Locale
 
 /** 阅读界面，以及目录、排版设置、听书面板。 */
@@ -77,6 +78,7 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
 
     override fun onDestroy() {
         Listening.remove(this)
+        switcher?.close()
         offline.onChange = null
         offline.onFinish = null
         main.removeCallbacksAndMessages(null)
@@ -96,7 +98,7 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
 
     // ---- ReaderView.Callback ----
 
-    override fun onCenterTap() = if (overlay == Overlay.NONE && reader.retry()) Unit else show(if (overlay == Overlay.NONE) Overlay.MENU else Overlay.NONE)
+    override fun onCenterTap() = run { if (overlay == Overlay.NONE) reader.retry() }.let { show(if (overlay == Overlay.NONE) Overlay.MENU else Overlay.NONE) }
 
     override fun onLongPress(chapter: Int, offset: Int) {
         val t = book.ready(chapter) ?: return
@@ -160,7 +162,7 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
                 .setNeutralButton(OFFLINE) { _, _ -> offlineVoices() }
             Listening.Error.NO_CHINESE -> b.setTitle("当前引擎没有中文语音").setMessage("请在系统的“文字转语音”设置里下载中文语音包，或换一个引擎。")
                 .setNeutralButton("仍然朗读") { _, _ -> prefs.anyLanguage = true; Listening.toggle() }
-            Listening.Error.NETWORK -> b.setTitle("没有取到下一章").setMessage("网络不通，或者这个网站暂时打不开。听书已经停止，进度已保存。").setNegativeButton(null, null).setPositiveButton("知道了", null)
+            Listening.Error.NETWORK -> b.setTitle("没有取到下一章").setMessage("网络不通，或者这个网站暂时打不开。听书已经停止，进度已保存。网络正常的话，可以在上方菜单里换源。").setNegativeButton(null, null).setPositiveButton("知道了", null)
             Listening.Error.FAILED -> b.setTitle("朗读中断了").setMessage("语音引擎连续出错。如果用的是在线声音，请检查网络；也可以换一个声音或引擎再试。")
         }
         b.show()
@@ -203,6 +205,13 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
         click(R.id.scrim) { show(Overlay.NONE) }
         click(R.id.back) { finish() }
         findViewById<TextView>(R.id.book_title).text = book.meta.title
+        (book as? WebBook)?.let { w ->
+            findViewById<View>(R.id.source).visibility = View.VISIBLE
+            click(R.id.source) {
+                show(Overlay.NONE)
+                switcher = SourceSwitcher(this, w, { if (listening) Listening.chapter to Listening.word else reader.chapter to reader.offset }, ::switched).also { it.open() }
+            }
+        }
         click(R.id.prev_chapter) { jumpChapter(reader.chapter - 1) }
         click(R.id.next_chapter) { jumpChapter(reader.chapter + 1) }
         findViewById<SeekBar>(R.id.chapter_seek).apply {
@@ -220,6 +229,14 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
         }
         click(R.id.btn_night) { prefs.night = !prefs.night; applyTheme() }
         click(R.id.btn_style) { show(Overlay.STYLE) }
+    }
+
+    private var switcher: SourceSwitcher? = null
+
+    /** 换源之后重新打开这本书；正在听的话从同一位置接着听，定时不变 */
+    private fun switched(chapter: Int, offset: Int) {
+        if (listening) { if (Listening.playing) Listening.reopen(this, book.meta.id, chapter, offset) else Listening.stop() }
+        recreate()
     }
 
     private fun jumpChapter(i: Int) {
@@ -553,6 +570,7 @@ class ReaderActivity : Activity(), ReaderView.Callback, Listening.Listener {
         reader.applyPrefs()
         setDarkBars(t.dark)
         for (id in intArrayOf(R.id.top_bar, R.id.menu, R.id.style_panel, R.id.listen_panel, R.id.toc)) findViewById<View>(id).let { it.setBackgroundColor(t.panel); tint(it, t) }
+        findViewById<TextView>(R.id.source).setTextColor(t.accent)
         findViewById<ImageView>(R.id.btn_night_icon).setImageResource(if (prefs.night) R.drawable.ic_sun else R.drawable.ic_moon)
         findViewById<TextView>(R.id.btn_night_text).text = if (prefs.night) "日间" else "夜间"
         findViewById<ImageButton>(R.id.tts_toggle).apply { background = pill(t.accent, 0, 30 * dp, 0xFFFFFF); imageTintList = ColorStateList.valueOf(t.panel) }

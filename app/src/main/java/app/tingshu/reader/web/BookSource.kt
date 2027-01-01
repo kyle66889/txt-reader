@@ -34,6 +34,9 @@ class BookSource(val json: JSONObject) {
 
     fun string(k: String): String? = if (json.isNull(k)) null else json.optString(k).takeIf { it.isNotBlank() }
 
+    /** 搜索时要开浏览器，比较慢 */
+    val browserSearch: Boolean get() = "webView" in searchUrl && !Regex("webView[\"']?\\s*:\\s*[\"']?false").containsMatchIn(searchUrl)
+
     /** 不能用的原因；null 表示可以导入 */
     val unsupported: String? get() = when {
         json.optInt("bookSourceType") != 0 -> "不是文字小说"
@@ -78,7 +81,7 @@ class SourceClient(val source: BookSource, private val timeout: Int = 15_000, pr
         Request.headers(if (t.startsWith("@js:", true) || t.startsWith("<js>", true)) Rules.text(runCatching { Rules("", source.base, scope()).string(t) }.getOrDefault("")) else t)
     }
     // 取请求头的脚本本身不能再依赖请求头
-    private val js: Js by lazy { Js(source.string("jsLib"), { r, follow -> send(r, follow) }, emptyMap()) }
+    private val js: Js by lazy { Js(source.string("jsLib"), { r, follow -> send(r, follow) }, emptyMap(), source.key) }
 
     private val gap: Long = source.string("concurrentRate")?.let { r ->
         val p = r.split("/").mapNotNull { it.trim().toLongOrNull() }
@@ -87,13 +90,23 @@ class SourceClient(val source: BookSource, private val timeout: Int = 15_000, pr
     private var last = 0L
 
     private fun send(r: Request, follow: Boolean = true): Response {
+        r.owner = source.key
         if (gap > 0) synchronized(this) {
             val wait = last + gap - System.currentTimeMillis()
             if (wait > 0) Thread.sleep(wait)
             last = System.currentTimeMillis()
         }
-        return fetch(r, timeout, follow)
+        if (r.browser) return browse(r)
+        return try { fetch(r, timeout, follow) } catch (e: VerifyException) {
+            // 用户已经验证过，网站仍然只认浏览器：那就用浏览器打开
+            if (Browser.visited(r.url, source.key)) browse(r) else throw e
+        }
     }
+
+    private fun browse(r: Request, source: Regex? = null): Response = Browser.load(r.also { it.owner = this.source.key }, null, r.js, source, timeout).let { Response(it.url, 200, emptyMap(), it.html) }
+
+    /** 打开原网站时用的请求头里的浏览器标识，要和取内容时一致，验证才有效 */
+    val agent: String get() = Browser.agent(headers)
 
     internal fun scope(vars: MutableMap<String, String> = HashMap(), extra: Map<String, Any?> = emptyMap()) = Rules.Scope(js, vars,
         mapOf("source" to SourceBridge(source), "src" to "", "book" to emptyMap<String, Any>()) + extra)
@@ -125,10 +138,10 @@ class SourceClient(val source: BookSource, private val timeout: Int = 15_000, pr
             // 每本书的 @put 变量各自独立
             val own = HashMap(vars)
             val x = Rules(item, r.url, scope(own, mapOf("key" to key, "page" to page, "src" to r.body())))
-            val name = clean(x.string(rule["name"]))
-            if (name.isEmpty()) return@mapNotNull null
+            val name = Tidy.name(clean(x.string(rule["name"])))
+            if (name.isEmpty() || name.length > 60) return@mapNotNull null
             fun soft(k: String) = runCatching { clean(x.string(rule[k])) }.getOrDefault("") // 次要信息取不到不影响使用
-            WebResult(name, author(soft("author")), x.url(rule["bookUrl"]).ifEmpty { r.url }, soft("intro"), soft("lastChapter"), soft("kind").replace('\n', ' '), source, own)
+            WebResult(name, Tidy.author(soft("author")), x.url(rule["bookUrl"]).ifEmpty { r.url }, Tidy.intro(soft("intro"), name), Tidy.latest(soft("lastChapter")), Tidy.kind(soft("kind")), source, own)
         }
         if (found.isEmpty()) {
             // 只有一个结果时，有些网站直接跳到书的页面
@@ -136,8 +149,8 @@ class SourceClient(val source: BookSource, private val timeout: Int = 15_000, pr
             if (pattern != null && runCatching { Regex(pattern).matches(r.url) }.getOrDefault(false)) {
                 val x = Rules(r.body(), r.url, sc2)
                 val info = source.rules("ruleBookInfo")
-                val name = clean(x.string(info["name"]))
-                if (name.isNotEmpty()) return listOf(WebResult(name, author(clean(x.string(info["author"]))), r.url, clean(x.string(info["intro"])), "", "", source, vars))
+                val name = Tidy.name(clean(x.string(info["name"])))
+                if (name.isNotEmpty()) return listOf(WebResult(name, Tidy.author(clean(x.string(info["author"]))), r.url, Tidy.intro(clean(x.string(info["intro"])), name), "", "", source, vars))
             }
         }
         return if (reverse) found.reversed() else found
@@ -158,7 +171,7 @@ class SourceClient(val source: BookSource, private val timeout: Int = 15_000, pr
         val toc = rule["tocUrl"]?.let { x.url(it) }.orEmpty().ifEmpty { bookUrl }
         val chapters = toc(if (toc == bookUrl || toc == r.url) r else load(toc), vars, book + ("tocUrl" to toc))
         if (chapters.isEmpty()) throw RuleException("没有取到目录")
-        return WebInfo(n, author.ifEmpty { author(soft("author")) }, soft("intro").ifEmpty { intro }, chapters, vars)
+        return WebInfo(n, author.ifEmpty { Tidy.author(soft("author")) }, soft("intro").ifEmpty { intro }, chapters, vars)
     }
 
     private fun toc(first: Response, vars: MutableMap<String, String>, book: Map<String, Any?>): List<WebChapter> {
@@ -192,6 +205,9 @@ class SourceClient(val source: BookSource, private val timeout: Int = 15_000, pr
 
     fun content(book: Map<String, Any?>, vars: Map<String, String>, c: WebChapter, next: String?): String {
         val rule = source.rules("ruleContent")
+        val chapter = mapOf("title" to c.title, "url" to c.url, "index" to (book["durChapterIndex"] ?: 0), "isVip" to c.vip, "bookUrl" to book["bookUrl"])
+        val webJs = rule["webJs"]
+        val media = rule["sourceRegex"]?.let { runCatching { Regex(it) }.getOrNull() }
         val v = HashMap(vars)
         val seen = HashSet<String>()
         val out = StringBuilder()
@@ -200,8 +216,8 @@ class SourceClient(val source: BookSource, private val timeout: Int = 15_000, pr
         var pages = 0
         while (url != null && pages++ < 60) {
             if (!seen.add(url)) { url = queue.removeFirstOrNull(); continue }
-            val r = load(url)
-            val sc = scope(v, mapOf("src" to r.body(), "book" to book, "chapter" to mapOf("title" to c.title, "url" to c.url), "title" to c.title, "nextChapterUrl" to next))
+            val r = if (webJs == null && media == null) load(url) else Request.parse(url, headers).let { q -> browse(Request(q.url, q.method, q.headers, q.body, q.charset, true, webJs ?: q.js), media) }
+            val sc = scope(v, mapOf("src" to r.body(), "book" to book, "chapter" to chapter, "title" to c.title, "nextChapterUrl" to next))
             val x = Rules(r.body(), r.url, sc)
             if (out.isNotEmpty()) out.append('\n')
             out.append(WebText.plain(x.string(rule["content"])))
@@ -209,7 +225,7 @@ class SourceClient(val source: BookSource, private val timeout: Int = 15_000, pr
             url = queue.removeFirstOrNull()
         }
         var text = out.toString()
-        rule["replaceRegex"]?.let { text = Rules(text, c.url, scope(v)).string(if (it.startsWith("##") || it.startsWith("@js:") || it.startsWith("<js>")) it else "##$it") }
+        rule["replaceRegex"]?.let { text = Rules(text, c.url, scope(v, mapOf("src" to text, "book" to book, "chapter" to chapter, "title" to c.title, "nextChapterUrl" to next))).string(if (it.startsWith("##") || it.startsWith("@js:") || it.startsWith("<js>")) it else "##$it") }
         text = text.trim()
         if (text.isEmpty()) throw RuleException(if (c.vip) "这是付费章节，请到原网站阅读" else "没有取到正文")
         return text
@@ -218,7 +234,6 @@ class SourceClient(val source: BookSource, private val timeout: Int = 15_000, pr
     private fun direction(rule: String) = if (rule.startsWith("-")) true to rule.drop(1) else false to rule.removePrefix("+")
     private fun yes(s: String) = s.trim().let { it.isNotEmpty() && it != "0" && it != "null" && !it.equals("false", true) && it != "否" }
     private fun clean(s: String) = WebText.plain(s).trim().let { if (it == "null") "" else it }
-    private fun author(s: String) = s.replace(Regex("^\\s*作\\s*者\\s*[:：]?\\s*"), "").replace(Regex("\\s+著$"), "").trim()
 
     private companion object { val PAGES = Regex("<([^<>]*,[^<>]*)>") }
 }

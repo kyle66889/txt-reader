@@ -44,6 +44,7 @@ class MockSite {
     val base = "http://127.0.0.1:${server.localPort}"
     val log: MutableList<String> = Collections.synchronizedList(ArrayList())
     @Volatile var down = false
+    @Volatile var verifyHome = false
     @Volatile var chapters = 12
     private val gbk = Charset.forName("GBK")
 
@@ -75,10 +76,10 @@ class MockSite {
             path.startsWith("/none") -> html("<p>没有结果</p>")
             path.startsWith("/error") -> Triple(500, "text/html", ByteArray(0))
             path.startsWith("/jump") -> Triple(302, "text/html", "/book/1".toByteArray())
-            path.startsWith("/s?") -> html(if (q.isEmpty()) "" else item(1, "${q}来信") + item(2, "旧书店"))
+            path.startsWith("/s?") -> html(if (q.isEmpty()) "" else item(1, "${q.removeSuffix("来信")}来信") + item(2, "旧书店"))
             // 只有按 GBK 编码的表单才认
             path == "/post" -> Triple(200, "text/html", "<html><head><meta charset=gb2312></head><body>${if (body == "key=" + java.net.URLEncoder.encode("山中", "GBK") + "&page=1") item(1, "山中來信镕") else ""}</body></html>".toByteArray(gbk))
-            path.startsWith("/api") -> Triple(200, "application/json", """{"data":{"list":[{"id":1,"title":"山中来信","author":{"name":"张三"},"tags":["a","b"]},{"id":2,"title":"旧书店","author":{"name":"李四"},"tags":[]}]}}""".toByteArray())
+            path.startsWith("/api") -> Triple(200, "application/json", """{"data":{"list":[{"id":1,"title":"山中来信","author":{"name":"张三"},"tags":["玄幻","连载"]},{"id":2,"title":"旧书店","author":{"name":"李四"},"tags":[]}]}}""".toByteArray())
             path == "/book/1" -> html("<h1>山中来信</h1><div id='info'><p>作者：张三</p></div><div id='intro'>很长的简介</div><a class='all' href='/toc/1'>全部章节</a>")
             path.startsWith("/toc/1") -> { // 倒序，分两页
                 val p2 = "p=2" in path
@@ -88,6 +89,9 @@ class MockSite {
             path == "/c/1.html" -> html("<div id='content'><script>x()</script>第1章 标题1<br><br>　　本章第一页。<br>请记住本站网址<br>${para(1)}</div><a id='nx' href='/c/1_2.html'>下一页</a>")
             path == "/c/1_2.html" -> html("<div id='content'>　　本章第二页。</div><a id='nx' href='/c/2.html'>下一章</a>")
             path.startsWith("/c/") -> path.filter { it.isDigit() }.toInt().let { html("<div id='content'><p>${para(it)}</p></div><a id='nx' href='/c/${it + 1}.html'>下一章</a>") }
+            path == "/lib.js" -> Triple(200, "text/javascript", "function shared(s) { return '<' + s + '>' }".toByteArray())
+            path == "/verify" || path == "/" && verifyHome -> if ("pass=1" in head) html(item(3, "山中验证")) else Triple(403, "text/html", "<title>Just a moment...</title><script>window._cf_chl_opt={}</script>".toByteArray())
+            path == "/cookie" && "token=secret" in head -> html("secret")
             path == "/cookie" -> html(if ("sid=abc" in head) "有cookie" else "无")
             else -> Triple(404, "text/plain", ByteArray(0))
         }
@@ -117,9 +121,10 @@ class WebTest {
 
     @Before fun setUp() {
         for (c in listOf(BookStore::class.java, Prefs::class.java, SourceStore::class.java)) c.getDeclaredField("instance").apply { isAccessible = true }.set(null, null)
+        Browser.init(app)
         ShadowTextToSpeech.addLanguageAvailability(Locale.SIMPLIFIED_CHINESE)
     }
-    @After fun tearDown() { service?.destroy(); ShadowTextToSpeech.reset(); site.close() }
+    @After fun tearDown() { service?.destroy(); ShadowTextToSpeech.reset(); site.close(); Browser.engine = null }
 
     private fun client(j: JSONObject) = SourceClient(BookSource(j), 5_000)
     private fun settle(cond: () -> Boolean = { true }) {
@@ -210,7 +215,7 @@ class WebTest {
         val secret = File(app.filesDir, "secret").apply { writeText("秘密") }
         for (s in listOf("new java.io.File('${secret.path}').exists()", "Packages.java.lang.Runtime.getRuntime()", "java.lang.System.exit(1)", "java.getClass().forName('java.lang.Runtime')",
             "result.getClass().getClassLoader()", "org.jsoup.Jsoup.parse('').getClass().getClassLoader().toString()", "source.getClass().getDeclaredFields()", "new Packages.java.lang.Object()",
-            "importPackage(java.io)", "getClass()", "java.ajax('file://${secret.path}')", "java.connect('content://x')")) {
+            "importPackage(java.io)", "new Packages.java.io.File('${secret.path}')", "new Packages.java.net.URL('file://${secret.path}').openStream()", "Packages.java.lang.Class.forName('java.lang.Runtime')", "Packages.java.lang.String.class.getClassLoader()", "Packages.java.util.ArrayList.getClass()", "Packages.javax.crypto.Cipher.getInstance('AES').getProvider().getService('a','b')", "new (new JavaImporter(Packages.java.io)).FileInputStream('${secret.path}')", "Packages.java.lang.Thread.currentThread()", "Packages.java.lang.System.getProperty('user.home')", "getClass()", "java.ajax('file://${secret.path}')", "java.connect('content://x')")) {
             val got = runCatching { r.string("@js:$s") }
             assertTrue("$s → ${got.getOrNull()}", got.isFailure)
         }
@@ -227,7 +232,7 @@ class WebTest {
         val c = client(site.source("甲"))
         val r = c.search("山中")
         assertEquals(listOf("山中来信", "旧书店"), r.map { it.name })
-        assertEquals("张三", r[0].author); assertEquals(site.base + "/book/1", r[0].bookUrl); assertEquals("简介第一行\n第二行", r[0].intro); assertEquals("第12章", r[0].latest)
+        assertEquals("张三", r[0].author); assertEquals(site.base + "/book/1", r[0].bookUrl); assertEquals("简介第一行 第二行", r[0].intro); assertEquals("第12章", r[0].latest)
         val i = c.info(r[0])
         assertEquals((1..12).map { "第${it}章 标题$it" }, i.chapters.map { it.title })
         val t = c.content(emptyMap(), i.vars, i.chapters[0], i.chapters[1].url)
@@ -237,7 +242,7 @@ class WebTest {
     @Test fun postGbkJsonAndScriptSearch() {
         assertEquals("山中來信镕", client(site.source("乙", "/post,{\"method\":\"POST\",\"charset\":\"gbk\",\"body\":\"key={{key}}&page={{page}}\"}")).search("山中").single().name)
         val json = site.source("丙", "/api?q={{key}}") { put("ruleSearch", JSONObject().put("bookList", "$.data.list[*]").put("name", "$.title").put("author", "$.author.name").put("bookUrl", "/book/{{$.id}}").put("kind", "$.tags[*]")) }
-        client(json).search("山").let { assertEquals(listOf("张三", "李四"), it.map { b -> b.author }); assertEquals(site.base + "/book/2", it[1].bookUrl); assertEquals("a b", it[0].kind) }
+        client(json).search("山").let { assertEquals(listOf("张三", "李四"), it.map { b -> b.author }); assertEquals(site.base + "/book/2", it[1].bookUrl); assertEquals("玄幻 · 连载", it[0].kind) }
         val js = site.source("丁", "@js:var u = '/s?q=' + java.encodeURI(key); u") { getJSONObject("ruleSearch").put("bookList", "@js:org.jsoup.Jsoup.parse(result).select('.item')") }
         assertEquals("山来信", client(js).search("山")[0].name)
         assertTrue(client(site.source("空", "/none")).search("山").isEmpty())
@@ -308,6 +313,161 @@ class WebTest {
         f.writeText("不是书源"); assertEquals("内容不是书源 JSON", once())
     }
 
+    // ---- 整理结果 ----
+
+    @Test fun tidiesNames() {
+        for ((raw, want) in listOf("《诡秘之主》最新章节" to "诡秘之主", "诡秘之主最新章节列表" to "诡秘之主", "书名：诡秘之主 [连载中]" to "诡秘之主", "  \n 诡秘之主\n 爱潜水的乌贼 著\n简介很长很长" to "诡秘之主",
+            "[玄幻]《诡秘之主》全文阅读" to "诡秘之主", "诡秘之主txt下载" to "诡秘之主", "1. 诡秘之主" to "诡秘之主", "推荐" to "推荐", "1984" to "1984", "三体（番外）" to "三体（番外）", "全文阅读" to "全文阅读", "第九特区" to "第九特区", "3号军官" to "3号军官"))
+            assertEquals(raw, want, Tidy.name(raw))
+        for ((raw, want) in listOf("作者：乌贼" to "乌贼", "作 者:乌贼 / 玄幻" to "乌贼", "作者：\n乌贼" to "乌贼", "乌贼 著" to "乌贼", "作者：乌贼 状态：连载" to "乌贼", "2024-01-02" to "", "类别：玄幻 作者：乌贼 字数：12" to "乌贼", "J.K.罗琳" to "J.K.罗琳"))
+            assertEquals(raw, want, Tidy.author(raw))
+        assertEquals("玄幻 · 连载 · 123万字", Tidy.kind("分类：玄幻\n连载,123万字\n2024-01-01"))
+        assertEquals("一个故事", Tidy.intro("内容简介：\n 一个故事", "书")); assertEquals("第5章", Tidy.latest("最新章节：第5章\n x"))
+    }
+
+    @Test fun alignsChaptersBetweenSources() {
+        val old = listOf("第一章 雨夜", "第二章 旧书店", "第三章 渡口", "第四章 远行")
+        assertEquals("章号写法不同", 2, Tidy.align(old, 2, listOf("第1章 雨夜", "第2章 旧书店", "第3章 渡口（求票）", "第4章 远行")))
+        assertEquals("前面多了几章", 4, Tidy.align(old, 2, listOf("上架感言", "请假条", "1.雨夜", "2、旧书店", "3 渡口", "4 远行")))
+        assertEquals("章名改了看章号", 3, Tidy.align(old, 3, listOf("第1章 a", "第2章 b", "第3章 c", "第4章 d")))
+        assertEquals("都对不上按位置", 1, Tidy.align(old, 3, listOf("甲", "乙")))
+        assertEquals("同名章节取章号一致的", 5, Tidy.align(List(6) { "第${it + 1}章 战斗" }, 5, List(6) { "第${it + 1}章 战斗" }))
+    }
+
+    // ---- 浏览器、解密 ----
+
+    @Test fun decryptsLikeSourcesExpect() {
+        val r = rules()
+        val enc = "java.createSymmetricCrypto('AES/CBC/PKCS5Padding','0123456789abcdef','fedcba9876543210')"
+        assertEquals("山中来信", r.string("@js:var c = $enc; c.decryptStr(c.encryptBase64('山中来信'))"))
+        assertEquals("山中来信", r.string("@js:var c = $enc; c.decryptStr(c.encryptHex('山中来信'))"))
+        assertEquals("山中来信", r.string("@js:java.aesBase64DecodeToString($enc.encryptBase64('山中来信'),'0123456789abcdef','AES/CBC/PKCS5Padding','fedcba9876543210')"))
+        assertEquals("山中来信", r.string("@js:var c = java.createSymmetricCrypto('AES/ECB/PKCS7Padding','0123456789abcdef'); String(c.decryptStr(c.encryptBase64('山中来信')))"))
+        assertEquals("山中来信", r.string("@js:var c = java.createSymmetricCrypto('DESede/CBC/ZeroPadding','0123456789abcdef01234567','01234567'); c.decryptStr(c.encryptBase64('山中来信'))"))
+        assertEquals("内容解密失败，书源的规则可能过期了", runCatching { r.string("@js:$enc.decryptStr('AAAA')") }.exceptionOrNull()?.message)
+        assertEquals("900150983cd24fb0d6963f7d28e17f72", r.string("@js:java.digestHex('abc','MD5')"))
+        assertEquals("80070713463e7749b90c2dc24911e275", r.string("@js:java.HMacHex('The quick brown fox jumps over the lazy dog','HmacMD5','key')"))
+        // 有些书源直接用 Java 的加密类
+        assertEquals("山中来信", r.string("""@js:var j = new JavaImporter(); j.importPackage(Packages.java.lang, Packages.javax.crypto, Packages.javax.crypto.spec, Packages.java.util);
+            with (j) { var k = new SecretKeySpec(java.strToBytes('0123456789abcdef'), 'AES'); var iv = new IvParameterSpec(java.strToBytes('fedcba9876543210'));
+              var a = Cipher.getInstance('AES/CBC/PKCS5Padding'); a.init(Cipher.ENCRYPT_MODE, k, iv); var e = Base64.getEncoder().encodeToString(a.doFinal(java.strToBytes('山中来信')));
+              var b = Cipher.getInstance('AES/CBC/PKCS5Padding'); b.init(2, k, iv); String(new String(b.doFinal(Base64.getDecoder().decode(e)), 'UTF-8')) }"""))
+        assertEquals("c", r.string("@js:var m = Packages.java.security.MessageDigest.getInstance('MD5'); m.update(java.strToBytes('1')); ('' + java.md5Encode('1')).charAt(0)"))
+        assertEquals("https://a.com|/b/c|2", r.string("@js:var u = java.toURL('https://a.com/b/c?x=1&y=2'); u.origin + '|' + u.pathname + '|' + u.searchParams.y"))
+        assertEquals("山中来信", r.string("""@js:var j = JavaImporter(Packages.javax.crypto, Packages.javax.crypto.spec);
+            with (j) { var k = SecretKeyFactory.getInstance('DES').generateSecret(new DESKeySpec(java.strToBytes('01234567')));
+              var a = Cipher.getInstance('DES/ECB/PKCS5Padding'); a.init(1, k); var e = a.doFinal(java.strToBytes('山中来信'));
+              var b = Cipher.getInstance('DES/ECB/PKCS5Padding'); b.init(2, k); java.bytesToStr(b.doFinal(e)) }"""))
+        assertEquals("b", r.string("@js:'xaby'.match(/a(b)/)?.[1]"))
+    }
+
+    @Test fun opensPagesInBrowser() {
+        val asked = ArrayList<String>()
+        Browser.engine = { q, html, js, src, _ -> asked.add("${q.method} ${q.url} ${js ?: ""}${src ?: ""}".trim())
+            when { html != null -> Browser.Page(q.url, "脚本:$html"); src != null -> Browser.Page(q.url, "http://m/1.txt"); "/s?" in q.url -> Browser.Page(q.url, "<div class=item><h3><a href='/book/1'>山中来信</a></h3></div>"); js != null -> Browser.Page(q.url, "<div id=content>网页脚本生成的正文</div>"); else -> Browser.Page(q.url, "<p>页面</p>") } }
+        val s = site.source("浏览器", "/s?q={{key}},{\"webView\": true}") { getJSONObject("ruleContent").put("webJs", "go()") }
+        assertTrue(BookSource(s).browserSearch); assertFalse(BookSource(site.source("x", "/s?q=1,{\"webView\": false}")).browserSearch); assertFalse(BookSource(site.source("x")).browserSearch)
+        val c = client(s)
+        assertEquals("山中来信", c.search("山").single().name)
+        assertEquals("网页脚本生成的正文", c.content(emptyMap(), emptyMap(), WebChapter("一", site.base + "/c/3.html", false), null))
+        val r = rules()
+        assertEquals("<p>页面</p>", r.string("@js:java.webView(null, 'http://h.com/p', null)"))
+        assertEquals("脚本:<i>", r.string("@js:java.webView('<i>', null, 'x')"))
+        assertEquals(listOf("GET ${site.base}/s?q=%E5%B1%B1", "GET ${site.base}/c/3.html go()", "GET http://h.com/p", "GET http://h.com/d/ x"), asked)
+    }
+
+    @Test fun givesScriptsWhatTheyExpect() {
+        val s = site.source("公共库") { put("jsLib", "{\"lib\": \"${site.base}/lib.js\"}"); getJSONObject("ruleContent").put("replaceRegex", "@js:shared(chapter.title + book.name + result.length)") }
+        assertTrue(client(s).content(mapOf("name" to "书"), emptyMap(), WebChapter("第一章", site.base + "/c/3.html", false), null).matches(Regex("<第一章书\\d+>")))
+        val r = rules()
+        assertEquals("空", r.string("@js:source.getLoginInfoMap().get('账号') || '空'"))
+        assertEquals("山中", r.string("@js:java.tripleDESDecodeStr(java.tripleDESEncodeBase64Str('山中','0123456789abcdef01234567','CBC','PKCS5Padding','01234567'),'0123456789abcdef01234567','CBC','PKCS5Padding','01234567')"))
+        assertTrue(r.string("@js:java.get('${site.base}/lib.js', {}).headers()['content-type']").startsWith("text/javascript"))
+    }
+
+    @Test fun asksUserToVerify() {
+        val s = site.source("要验证", "/verify")
+        val e = runCatching { client(s).search("山") }.exceptionOrNull()
+        assertTrue("$e", e is VerifyException)
+        assertTrue(runCatching { rules().string("@js:java.startBrowserAwait('/login', '登录')") }.exceptionOrNull().let { it is VerifyException && it.url == "http://h.com/login" })
+        // 检测时算“还在”，不会被一键删除
+        site.verifyHome = true
+        sources.import(parse(site.source("只有首页要验证", "/404")))
+        sources.check(sources.list().map { it.key }, { false }) { _, _, _ -> }
+        assertEquals(SourceState.EMPTY, sources.list().single().state)
+        // 用户在应用内浏览器里完成之后，带上 cookie 就能取到
+        Http.setCookies(site.base, "pass=1")
+        assertEquals("山中验证", client(s).search("山").single().name)
+        Http.clearCookies(site.base)
+        // 网站只认浏览器时，验证过的网站自动改用浏览器打开
+        Browser.engine = { q, _, _, _, _ -> Browser.Page(q.url, "<div class=item><h3><a href='/book/1'>浏览器里的书</a></h3></div>") }
+        assertTrue(runCatching { client(s).search("山") }.isFailure)
+        Browser.remember(site.base + "/verify", BookSource(s).key); assertEquals("浏览器里的书", client(s).search("山").single().name)
+        sources.import(parse(s)); Browser.engine = null
+        val a = Robolectric.buildActivity(BrowserActivity::class.java, BrowserActivity.intent(app, site.base + "/verify,{\"a\":1}", BookSource(site.source("要验证") { put("header", "{\"User-Agent\":\"UA1\"}") }))).setup().get(); settle()
+        assertEquals("UA1", a.findViewById<android.view.ViewGroup>(R.id.web).getChildAt(0).let { (it as android.webkit.WebView).settings.userAgentString })
+        a.findViewById<View>(R.id.done).performClick(); assertTrue(a.isFinishing)
+        assertTrue(Robolectric.buildActivity(BrowserActivity::class.java, BrowserActivity.intent(app, "file:///data", BookSource(s))).setup().get().isFinishing)
+    }
+}
+
+/** 搜书、阅读、换源、听书的界面流程 */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "zh-rCN-w400dp-h860dp-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@LooperMode(LooperMode.Mode.PAUSED)
+class WebScreenTest {
+    private val app: Application get() = RuntimeEnvironment.getApplication()
+    private val main get() = shadowOf(Looper.getMainLooper())
+    private val site = MockSite()
+    private val sources get() = SourceStore.get(app)
+    private val books get() = BookStore.get(app)
+    private var service: ServiceController<TtsService>? = null
+
+    @Before fun setUp() {
+        for (c in listOf(BookStore::class.java, Prefs::class.java, SourceStore::class.java)) c.getDeclaredField("instance").apply { isAccessible = true }.set(null, null)
+        Browser.init(app)
+        ShadowTextToSpeech.addLanguageAvailability(Locale.SIMPLIFIED_CHINESE)
+    }
+    @After fun tearDown() { service?.destroy(); ShadowTextToSpeech.reset(); site.close(); Browser.engine = null }
+
+    private fun client(j: JSONObject) = SourceClient(BookSource(j), 5_000)
+    private fun settle(cond: () -> Boolean = { true }) {
+        val end = System.currentTimeMillis() + 30_000
+        do { main.idle(); Thread.sleep(20); main.idle() } while (!cond() && System.currentTimeMillis() < end)
+        assertTrue("等待超时", cond())
+    }
+    private fun shot(a: Activity, name: String) {
+        val dir = System.getProperty("shots").orEmpty().ifEmpty { return }
+        val v = a.window.decorView
+        fun jump(x: View) { x.jumpDrawablesToCurrentState(); if (x is android.view.ViewGroup) for (i in 0 until x.childCount) jump(x.getChildAt(i)) }
+        jump(v)
+        val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
+        v.draw(Canvas(b)); File(dir).mkdirs()
+        File(dir, "$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+    private fun message() = ShadowAlertDialog.getLatestAlertDialog()?.findViewById<TextView>(android.R.id.message)?.text.toString()
+    private fun press(which: Int = android.app.AlertDialog.BUTTON_POSITIVE) { (ShadowAlertDialog.getLatestAlertDialog() as android.app.AlertDialog).getButton(which).performClick(); main.idle() }
+
+    private fun parse(vararg j: JSONObject) = BookSource.parse(JSONArray(j.toList()).toString()) { "" }
+
+    /** 用户为甲书源登录后，乙书源的脚本不能读到、也不能借用登录状态 */
+    @Test fun keepsLoginToItsSource() {
+        val a = site.source("甲", id = "/a"); val b = site.source("乙", id = "/b")
+        val url = site.base + "/cookie"
+        Http.setCookies(url, "token=secret")
+        Browser.remember(url, BookSource(a).key)
+        val steal = listOf("cookie.getCookie('$url')", "cookie.getKey('$url', 'token')", "java.getCookie('$url')", "java.ajax('$url')", "java.get('$url', {}).body()", "java.connect('$url').cookie('token')", "java.webView('<p>', '$url', 'document.cookie')", "java.webView(null, '$url', null)", "java.ajax('$url,{\"webView\":true}')")
+        Browser.engine = { q, _, _, _, _ -> Browser.Page(q.url, "secret") }
+        fun run(s: org.json.JSONObject, js: String) = runCatching { SourceClient(BookSource(s)).let { Rules("", site.base, it.scope()) }.string("@js:$js") }
+        for (js in steal) { assertTrue("甲可以用 $js", "secret" in run(a, js).getOrThrow()); assertFalse("乙不能用 $js", "secret" in run(b, js).getOrDefault("")) }
+        run(b, "cookie.removeCookie('$url')"); run(b, "cookie.setCookie('$url', 'token=x')")
+        assertEquals("乙也不能改", "secret", Http.cookie(url, "token"))
+        assertTrue(runCatching { Browser.load(Request("file:///data/data/x")) }.isFailure)
+        assertTrue(Browser.visited("http://a.b.com/", "k").not().also { Browser.remember("https://www.b.com/login", "k") } && Browser.visited("http://a.b.com/", "k") && Browser.locked("http://b.com", "z") && !Browser.locked("http://c.com", "z"))
+        Http.clearCookies(url)
+    }
+
     // ---- 界面 ----
 
     private fun openBook(): Pair<ReaderActivity, String> {
@@ -316,10 +476,13 @@ class WebTest {
         assertEquals("可用书源 3 个", s.findViewById<TextView>(R.id.status).text)
         s.findViewById<EditText>(R.id.query).setText("山中"); s.findViewById<View>(R.id.go).performClick()
         settle { s.findViewById<TextView>(R.id.status).text.startsWith("找到") }
-        assertEquals("找到 2 本 · 1 个书源没有响应", s.findViewById<TextView>(R.id.status).text)
+        assertEquals("找到 1 本 · 1 个书源没有响应", s.findViewById<TextView>(R.id.status).text)
         val list = s.findViewById<ListView>(R.id.results)
-        assertEquals("同一本书合并成一条", 2, list.adapter.count)
+        assertEquals("同一本书合并成一条，不相关的收起来", 2, list.adapter.count)
+        assertEquals("另有 1 本书名里没有“山中”，点这里显示", list.getChildAt(1).findViewById<TextView>(R.id.more).text.toString())
         shot(s, "22-search")
+        shadowOf(list).performItemClick(1); main.idle(); settle(); shot(s, "22b-search-all")
+        assertEquals("旧书店", list.getChildAt(1).findViewById<TextView>(R.id.name).text.toString())
         shadowOf(list).performItemClick(0); main.idle()
         shadowOf(ShadowAlertDialog.getLatestAlertDialog()).clickOnItem(0)
         settle { books.list().isNotEmpty() }
@@ -351,11 +514,84 @@ class WebTest {
         shot(c, "25-web-offline")
         site.down = false
         c.touch(0.5f); settle { books.open(id)!!.ready(9) != null }; settle()
-        assertNotEquals("重试时不弹出菜单", View.VISIBLE, c.findViewById<View>(R.id.menu).visibility)
+        assertEquals("同时弹出菜单，可以换源", View.VISIBLE, c.findViewById<View>(R.id.source).visibility)
         shot(c, "26-web-retried")
         // 删除书源不影响已加入的书
         sources.delete(sources.list().map { it.key }); assertNotNull(books.open(id)!!.load(7))
         books.delete(id); assertNull(books.open(id))
+    }
+
+    @Test fun switchesSourceInReader() {
+        val (first, id) = openBook()
+        books.saveProgress(id, 4, 20, 0.4f)
+        site.chapters = 20
+        sources.import(parse(site.source("新书源", id = "/new"), site.source("没有正文", id = "/x") { getJSONObject("ruleContent").put("content", "id.none@html") }))
+        first.finish()
+        val a = Robolectric.buildActivity(ReaderActivity::class.java, ReaderActivity.intent(app, id)).setup().get()
+        settle { books.open(id)!!.ready(4) != null }; settle()
+        a.touch(0.5f); assertEquals(View.VISIBLE, a.findViewById<View>(R.id.source).visibility); shot(a, "27-menu-source")
+        fun open(): Pair<android.app.AlertDialog, ListView> {
+            a.findViewById<View>(R.id.source).performClick()
+            val d = ShadowAlertDialog.getLatestAlertDialog() as android.app.AlertDialog
+            settle { d.findViewById<TextView>(R.id.status).text.startsWith("找到") }
+            return d to d.findViewById(R.id.choices)
+        }
+        fun pick(l: ListView, name: String) { val i = (0 until l.adapter.count).first { l.adapter.getView(it, null, l).findViewById<TextView>(R.id.name).text.toString() == name }; shadowOf(l).performItemClick(i); main.idle() }
+        val (d, l) = open()
+        assertEquals("正在用的 1 个，加上另外 3 个", 4, l.adapter.count)
+        settle(); d.window!!.decorView.let { v -> System.getProperty("shots").orEmpty().ifEmpty { null }?.let { dir -> val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888); v.draw(Canvas(b)); File(dir, "28-switch.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) } } }
+        // 取不到正文的不换，原来的不受影响
+        pick(l, "没有正文"); settle { ShadowAlertDialog.getLatestAlertDialog().let { it !== d && message().startsWith("没有取到正文") } }; press()
+        assertEquals(12, books.open(id)!!.chapters.size)
+        pick(l, "新书源"); settle { books.open(id)!!.chapters.size == 20 }; settle()
+        val b = books.open(id) as WebBook
+        assertEquals("新书源", b.sourceName); assertEquals("山中来信", b.meta.title); assertEquals(4, books.progress(id)!!.chapter); assertEquals(20, books.progress(id)!!.offset)
+        assertEquals(1, books.list().size); assertFalse(d.isShowing)
+        // 本地 TXT 没有换源
+        val f = File(app.cacheDir, "本地.txt").apply { writeText("第一章 a\n" + "正文。".repeat(200)) }
+        val local = Robolectric.buildActivity(ReaderActivity::class.java, ReaderActivity.intent(app, books.import(app.contentResolver, Uri.fromFile(f)).id)).setup().get()
+        assertEquals(View.GONE, local.findViewById<View>(R.id.source).visibility)
+    }
+
+    @Test fun keepsListeningAfterSwitch() {
+        site.chapters = 60
+        val (first, id) = openBook(); first.finish()
+        sources.import(parse(site.source("新书源", id = "/new")))
+        Listening.play(app, id, 2, 0)
+        service = Robolectric.buildService(TtsService::class.java, shadowOf(app).nextStartedService).create()
+        service!!.withIntent(Intent(app, TtsService::class.java).setAction(TtsService.PLAY).putExtra("book", id).putExtra("chapter", 2).putExtra("offset", 0).putExtra("limit", Int.MAX_VALUE)).startCommand(0, 1)
+        settle { ShadowTextToSpeech.getLastTextToSpeechInstance() != null && Listening.active }
+        shadowOf(ShadowTextToSpeech.getLastTextToSpeechInstance()).onInitListener.onInit(TextToSpeech.SUCCESS)
+        settle { Listening.playing && Listening.end > 0 }
+        val at = Listening.chapter
+        val a = Robolectric.buildActivity(ReaderActivity::class.java, ReaderActivity.intent(app, id)).setup().get(); settle()
+        a.findViewById<View>(R.id.source).performClick()
+        val d = ShadowAlertDialog.getLatestAlertDialog() as android.app.AlertDialog
+        settle { d.findViewById<TextView>(R.id.status).text.startsWith("找到") }
+        val l = d.findViewById<ListView>(R.id.choices)
+        site.log.clear()
+        shadowOf(l).performItemClick((0 until l.adapter.count).first { l.adapter.getView(it, null, l).findViewById<TextView>(R.id.name).text.toString() == "新书源" })
+        settle { (books.open(id) as WebBook).sourceName == "新书源" }; settle()
+        shadowOf(app).nextStartedService?.let { service!!.withIntent(it).startCommand(0, 2) }
+        settle { Listening.playing && Listening.end > 0 }
+        assertTrue("$at → ${Listening.chapter}", Listening.chapter >= at)
+        val held = TtsService::class.java.getDeclaredField("book").apply { isAccessible = true }.get(service!!.get()) as WebBook
+        assertEquals("听的是新书源", "新书源", held.sourceName)
+    }
+
+    @Test fun leadsToVerification() {
+        sources.import(parse(site.source("甲书源"), site.source("要验证", "/verify", id = "/v"), site.source("坏书源", "/500", id = "/z")))
+        val s = Robolectric.buildActivity(SearchActivity::class.java).setup().get()
+        s.findViewById<EditText>(R.id.query).setText("山中"); s.findViewById<View>(R.id.go).performClick()
+        val status = s.findViewById<TextView>(R.id.status)
+        settle { status.text.startsWith("找到") }
+        assertEquals("找到 1 本 · 1 个书源没有响应 · 1 个要验证，点这里", status.text.toString())
+        status.performClick(); shadowOf(ShadowAlertDialog.getLatestAlertDialog()).clickOnItem(0); main.idle()
+        val i = shadowOf(s).nextStartedActivityForResult.intent
+        assertEquals(site.base + "/verify", i.getStringExtra("url"))
+        Http.setCookies(site.base, "pass=1"); shadowOf(s).receiveResult(i, android.app.Activity.RESULT_OK, null)
+        settle { status.text.toString() == "找到 2 本 · 1 个书源没有响应" }
+        Http.clearCookies(site.base)
     }
 
     @Test fun updatesTocAndKeepsPlace() {

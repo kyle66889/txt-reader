@@ -1,0 +1,96 @@
+package app.tingshu.reader.ui
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.os.Handler
+import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
+import android.widget.*
+import app.tingshu.reader.R
+import app.tingshu.reader.data.BookStore
+import app.tingshu.reader.web.*
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+
+/** 阅读界面的“换源”：在其他书源里找同一本书，换过去接着读 */
+class SourceSwitcher(private val a: Activity, private val book: WebBook, private val place: () -> Pair<Int, Int>, private val onSwitched: (chapter: Int, offset: Int) -> Unit) {
+    private val main = Handler(Looper.getMainLooper())
+    private val io = Executors.newSingleThreadExecutor()
+    private val found = ArrayList<WebResult>()
+    private var search: SourceSearch? = null
+    private var dialog: AlertDialog? = null
+    private lateinit var status: TextView
+
+    fun open() {
+        val store = SourceStore.get(a)
+        val view = a.layoutInflater.inflate(R.layout.dialog_switch, null)
+        status = view.findViewById(R.id.status)
+        view.findViewById<ListView>(R.id.choices).apply { adapter = this@SourceSwitcher.adapter; setOnItemClickListener { _, _, i, _ -> if (i > 0) switchTo(found[i - 1]) } }
+        dialog = AlertDialog.Builder(a).setTitle("换源").setView(view).setPositiveButton("关闭", null)
+            .setNeutralButton("打开原网站") { _, _ -> a.startActivity(BrowserActivity.intent(a, book.url(place().first) ?: book.bookUrl, book.source)) }
+            .setOnDismissListener { close() }.show()
+        val keys = store.searchable()
+        if (keys.isEmpty()) { status.text = "还没有导入书源"; return }
+        status.text = "正在找《${book.meta.title}》 0/${keys.size}"
+        search = SourceSearch(store, keys, book.meta.title) { list, s ->
+            for (r in list) if (same(r) && found.none { it.source.key == r.source.key }) found.add(r)
+            adapter.notifyDataSetChanged()
+            status.text = if (!s.finished) "正在找《${book.meta.title}》 ${s.done}/${s.total} · 找到 ${found.size} 个" else if (found.isEmpty()) "其他书源里没有找到这本书" else "找到 ${found.size} 个，点一个换过去"
+        }.start()
+    }
+
+    private fun same(r: WebResult): Boolean {
+        val m = book.meta
+        return Tidy.key(r.name) == Tidy.key(m.title) && (r.author.isEmpty() || m.author.isEmpty() || Tidy.key(r.author) == Tidy.key(m.author)) && !(r.source.key == book.sourceKey && r.bookUrl == book.bookUrl)
+    }
+
+    fun close() { search?.cancel(); io.shutdownNow() }
+
+    private val adapter = object : BaseAdapter() {
+        override fun getCount() = found.size + 1
+        override fun getItem(i: Int) = i
+        override fun getItemId(i: Int) = i.toLong()
+        override fun getView(i: Int, v: View?, parent: ViewGroup): View {
+            val view = v ?: a.layoutInflater.inflate(R.layout.item_switch, parent, false)
+            val r = found.getOrNull(i - 1)
+            view.findViewById<TextView>(R.id.name).text = r?.source?.name ?: book.sourceName
+            view.findViewById<TextView>(R.id.latest).text = if (r == null) "共 ${book.chapters.size} 章 · ${book.chapters.last().title}" else listOfNotNull(if (r.author.isEmpty()) "作者不详" else null, if (r.latest.isEmpty()) "没有最新章节信息" else "最新：${r.latest}").joinToString(" · ")
+            view.findViewById<View>(R.id.current).visibility = if (r == null) View.VISIBLE else View.GONE
+            return view
+        }
+    }
+
+    /** 先取到目录和当前这一章，确认能读再换，换不成时原来的书不受影响 */
+    private fun switchTo(r: WebResult) {
+        var task: Future<*>? = null
+        val busy = AlertDialog.Builder(a).setMessage("正在换到“${r.source.name}”…").setCancelable(false).setNegativeButton("取消") { _, _ -> task?.cancel(true) }.show()
+        val (at, offset) = place()
+        task = io.submit {
+            val got = runCatching {
+                val c = SourceClient(r.source)
+                val info = c.info(r)
+                val i = Tidy.align(book.chapters.map { it.title }, at, info.chapters.map { it.title })
+                c.content(mapOf("name" to book.meta.title, "author" to book.meta.author, "bookUrl" to r.bookUrl), info.vars, info.chapters[i], info.chapters.getOrNull(i + 1)?.url)
+                info to i
+            }
+            main.post {
+                if (a.isDestroyed || !busy.isShowing) return@post // 已取消
+                busy.dismiss()
+                got.mapCatching { (info, i) ->
+                    BookStore.get(a).switchWeb(book.meta.id, r, info, i, offset)
+                    dialog?.dismiss()
+                    a.toast("已换到“${r.source.name}”")
+                    onSwitched(i, offset)
+                }.onFailure { e -> a.sourceFailed(e, r.source, "没有换成", "原来的书源没有变。可以换一个试试。") }
+            }
+        }
+    }
+}
+
+/** 取不到内容时的说明；需要登录或验证的，给出打开网站的入口 */
+fun Activity.sourceFailed(e: Throwable, s: BookSource, title: String, hint: String) {
+    val b = AlertDialog.Builder(this).setTitle(title).setMessage(((e as? RuleException)?.message ?: (e as? app.tingshu.reader.data.ImportException)?.message ?: "网站没有响应") + "。" + (if (e is VerifyException) "可以打开网站自己完成，再回来重试。" else hint)).setPositiveButton("知道了", null)
+    if (e is VerifyException) b.setNeutralButton("打开网站") { _, _ -> startActivity(BrowserActivity.intent(this, e.url, s)) }
+    b.show()
+}

@@ -70,6 +70,9 @@ object Listening {
         )
     }
 
+    /** 换源以后内容变了，重新打开这本书 */
+    fun reopen(c: Context, bookId: String, chapter: Int, offset: Int) { TtsService.instance?.forget(); play(c, bookId, chapter, offset) }
+
     fun toggle() { TtsService.instance?.toggle() }
     fun next() { TtsService.instance?.skip(1) }
     fun previous() { TtsService.instance?.skip(-1) }

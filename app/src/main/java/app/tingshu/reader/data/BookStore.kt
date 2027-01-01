@@ -61,7 +61,7 @@ class BookStore private constructor(private val context: Context) {
             a.getJSONArray(i).let { Chapter(it.getString(0), it.getInt(1), it.getInt(2), it.getInt(3) == 1) }
         }
         val meta = readMeta(dir)
-        if (meta.web) WebBook(meta, list, dir) else Book(meta, list, File(dir, "text.u16"))
+        if (meta.web) { Browser.init(context); WebBook(meta, list, dir) } else Book(meta, list, File(dir, "text.u16"))
     }.getOrNull()
 
     /** 导入一本书；内容相同的文件不会重复导入，直接返回已有的书。 */
@@ -114,13 +114,26 @@ class BookStore private constructor(private val context: Context) {
         val old = runCatching { readMeta(dir) }.getOrNull()
         val meta = BookMeta(id, old?.title ?: info.name.ifEmpty { b.name }, 0, info.chapters.size, old?.added ?: System.currentTimeMillis(), 0, true, info.author)
         val out = if (old == null) File(root, id + TMP).apply { deleteRecursively(); mkdirs() } else dir
-        WebBook.write(out, b, info)
-        val arr = JSONArray()
-        info.chapters.forEach { arr.put(JSONArray().put(it.title).put(0).put(0).put(1)) }
-        replaceFile(File(out, "chapters.json"), arr.toString())
+        write(out, b, info)
         writeMeta(out, meta)
         if (old == null) { dir.deleteRecursively(); if (!out.renameTo(dir)) throw ImportException("保存失败，请检查存储空间") }
         return meta
+    }
+
+    /** 换成另一个书源的目录和正文，书名、书架位置不变 */
+    fun switchWeb(id: String, b: WebResult, info: WebInfo, chapter: Int, offset: Int) {
+        val dir = File(root, id)
+        val meta = runCatching { readMeta(dir) }.getOrNull() ?: throw ImportException("这本书已经删除")
+        write(dir, b, info)
+        writeMeta(dir, meta.copy(chapters = info.chapters.size, author = meta.author.ifEmpty { info.author }))
+        saveProgress(id, chapter, offset, chapter / info.chapters.size.coerceAtLeast(1).toFloat())
+    }
+
+    private fun write(dir: File, b: WebResult, info: WebInfo) {
+        WebBook.write(dir, b, info)
+        val arr = JSONArray()
+        info.chapters.forEach { arr.put(JSONArray().put(it.title).put(0).put(0).put(1)) }
+        replaceFile(File(dir, "chapters.json"), arr.toString())
     }
 
     fun webId(b: WebResult) = hash("${b.source.key}\n${b.bookUrl}".toByteArray())

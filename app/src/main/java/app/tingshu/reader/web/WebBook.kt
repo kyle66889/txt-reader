@@ -22,7 +22,13 @@ class WebBook(meta: BookMeta, chapters: List<Chapter>, private val dir: File) : 
     private val urls = web.getJSONArray("chapters")
     private val vars = web.getJSONObject("vars").let { o -> o.keys().asSequence().associateWith { o.getString(it) } }
     private val client by lazy { SourceClient(BookSource(web.getJSONObject("source"))) }
-    private val info get() = mapOf("name" to meta.title, "author" to meta.author, "bookUrl" to web.getString("bookUrl"))
+    private fun info(i: Int) = mapOf("name" to meta.title, "author" to meta.author, "bookUrl" to bookUrl, "tocUrl" to bookUrl, "origin" to sourceKey, "originName" to sourceName, "intro" to "", "kind" to "", "type" to 0,
+        "durChapterIndex" to i, "durChapterTitle" to chapters.getOrNull(i)?.title.orEmpty(), "totalChapterNum" to chapters.size)
+
+    val source: BookSource get() = BookSource(web.getJSONObject("source"))
+    val sourceName: String get() = source.name
+    val sourceKey: String get() = source.key
+    val bookUrl: String get() = web.getString("bookUrl")
 
     fun url(i: Int): String? = urls.optJSONArray(i)?.getString(0)
 
@@ -37,7 +43,7 @@ class WebBook(meta: BookMeta, chapters: List<Chapter>, private val dir: File) : 
         synchronized(locks.getOrPut(f.path) { Any() }) {
             ready(index)?.let { return it }
             val c = urls.getJSONArray(index)
-            val text = client.content(info, vars, WebChapter(chapters[index].title, c.getString(0), c.optInt(1) == 1), url(index + 1))
+            val text = client.content(info(index), vars, WebChapter(chapters[index].title, c.getString(0), c.optInt(1) == 1), url(index + 1))
             // 下载期间书可能被删除，不能把文件夹又建出来
             if (!dir.exists()) throw IOException("书已删除")
             f.parentFile!!.mkdirs()

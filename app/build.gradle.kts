@@ -17,8 +17,8 @@ android {
         applicationId = "app.tingshu.reader"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.4"
+        versionCode = 6
+        versionName = "1.5"
         // 模拟器测试时用 -Pabi=x86_64
         ndk { abiFilters += (findProperty("abi") as String?)?.split(",") ?: listOf("arm64-v8a", "armeabi-v7a") }
     }
@@ -72,10 +72,10 @@ dependencies {
     implementation(files(sherpa.flatMap { it.file }))
     implementation("org.apache.commons:commons-compress:1.21")
     implementation("org.jsoup:jsoup:1.21.2")
-    implementation("org.mozilla:rhino:1.7.15.1")
+    implementation("org.mozilla:rhino:1.8.1")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.16")
 }
 
 // 测试用到中文文件名，不依赖系统语言
-tasks.withType<Test>().configureEach { environment("LC_ALL", "C.UTF-8") }
+tasks.withType<Test>().configureEach { environment("LC_ALL", "C.UTF-8"); maxParallelForks = 3 }

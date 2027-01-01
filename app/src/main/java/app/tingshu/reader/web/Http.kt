@@ -13,7 +13,11 @@ import java.net.URL
 import java.nio.charset.Charset
 
 /** 一次请求的内容：Legado 的“网址,{选项}”写法解析后的结果 */
-class Request(val url: String, val method: String = "GET", val headers: Map<String, String> = emptyMap(), val body: String? = null, val charset: String? = null) {
+class Request(val url: String, val method: String = "GET", val headers: Map<String, String> = emptyMap(), val body: String? = null, val charset: String? = null,
+    /** 要用浏览器打开；[js] 是网页打开后执行的脚本 */
+    val browser: Boolean = false, val js: String? = null) {
+    /** 发出请求的书源，决定能不能用上用户的登录状态 */
+    internal var owner = ""
     companion object {
         fun parse(raw: String, base: Map<String, String> = emptyMap()): Request {
             val m = Rules.OPTIONS.find(raw)
@@ -24,8 +28,10 @@ class Request(val url: String, val method: String = "GET", val headers: Map<Stri
             val h = LinkedHashMap(base)
             headers(o.opt("headers")).let { h.putAll(it) }
             val body = o.opt("body")?.takeIf { it != JSONObject.NULL }?.toString()
-            return Request(encode(url, cs), if (o.optString("method").equals("POST", true)) "POST" else "GET", h, body, cs)
+            return Request(encode(url, cs), if (o.optString("method").equals("POST", true)) "POST" else "GET", h, body, cs, truthy(o.opt("webView")), o.optString("webJs").takeIf { it.isNotBlank() && it != "null" })
         }
+
+        private fun truthy(v: Any?) = v != null && v != JSONObject.NULL && v != false && v.toString().let { it.isNotEmpty() && it != "false" && it != "0" }
 
         /** 请求头：JSON 对象或 JSON 字符串 */
         fun headers(v: Any?): Map<String, String> {
@@ -66,6 +72,7 @@ class HttpException(val code: Int) : IOException("网站返回错误 $code")
 
 class Response(val url: String, val code: Int, private val head: Map<String, List<String>>, private val text: String) {
     fun body() = text
+    internal val headers: Map<String, String> get() = head.entries.filter { it.key as String? != null && it.value.isNotEmpty() }.associate { it.key to it.value.last() }
     fun header(name: String): String? = head.entries.firstOrNull { it.key.equals(name, true) }?.value?.lastOrNull()
 }
 
@@ -95,6 +102,8 @@ object Http {
             if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) throw IOException("网址不正确：${url.take(80)}")
             val uri = runCatching { URI(url) }.getOrElse { throw IOException("网址不正确：${url.take(80)}") }
             if (uri.host.isNullOrEmpty()) throw IOException("网址不正确：${url.take(80)}")
+            Browser.seed(url)
+            val locked = Browser.locked(url, r.owner)
             val c = URL(url).openConnection() as HttpURLConnection
             try {
                 c.connectTimeout = timeout; c.readTimeout = timeout
@@ -102,7 +111,7 @@ object Http {
                 c.requestMethod = method
                 c.setRequestProperty("User-Agent", AGENT)
                 c.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9")
-                val own = cookies.get(uri, emptyMap())["Cookie"].orEmpty()
+                val own = if (locked) emptyList() else cookies.get(uri, emptyMap())["Cookie"].orEmpty()
                 val set = r.headers.entries.firstOrNull { it.key.equals("Cookie", true) }?.value
                 for ((k, v) in r.headers) if (!k.equals("Cookie", true) && !k.equals("Accept-Encoding", true) && !k.equals("proxy", true) && !k.equals("Host", true)) c.setRequestProperty(k, v)
                 (own + listOfNotNull(set)).filter { it.isNotBlank() }.let { if (it.isNotEmpty()) c.setRequestProperty("Cookie", it.joinToString("; ")) }
@@ -113,7 +122,7 @@ object Http {
                 }
                 val code = c.responseCode
                 @Suppress("UNCHECKED_CAST") val head = c.headerFields.filterKeys { it != null } as Map<String, List<String>>
-                runCatching { cookies.put(uri, head) }
+                if (!locked) runCatching { cookies.put(uri, head) }
                 val to = c.getHeaderField("Location")
                 if (follow && code in 300..399 && to != null) {
                     url = Request.encode(URL(URL(url), to).toString(), null)
@@ -125,7 +134,10 @@ object Http {
                     while (true) { val n = s.read(buf); if (n < 0) break; out.write(buf, 0, n); if (out.size() > MAX) throw IOException("网页太大") }
                     out.toByteArray()
                 } ?: ByteArray(0)
-                if (code >= 400) throw HttpException(code)
+                if (code >= 400) {
+                    if (code == 403 || code == 503 || code == 429) if (c.getHeaderField("cf-mitigated") == "challenge" || Browser.challenge(String(bytes, Charsets.UTF_8))) throw VerifyException(url)
+                    throw HttpException(code)
+                }
                 return Response(url, code, head, decode(bytes, c.contentType, r.charset))
             } finally { c.disconnect() }
         }

@@ -1,0 +1,4 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
+    <TextView android:id="@+id/status" android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingStart="24dp" android:paddingTop="6dp" android:paddingEnd="24dp" android:paddingBottom="8dp" android:textColor="@color/dim" android:textSize="13sp" />
+    <ListView android:id="@+id/choices" android:layout_width="match_parent" android:layout_height="360dp" android:divider="@null" />
+</LinearLayout>

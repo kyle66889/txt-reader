@@ -12,6 +12,15 @@
 -keep class app.tingshu.reader.web.CookieBridge { public *; }
 -keep class app.tingshu.reader.web.CacheBridge { public *; }
 -keep class app.tingshu.reader.web.JsoupBridge { public *; }
+-keep class app.tingshu.reader.web.SymmetricCrypto { public *; }
+-keep class app.tingshu.reader.web.ThreadBridge { public *; }
+-keep class app.tingshu.reader.web.DigestBridge { public *; }
+-keep class app.tingshu.reader.web.DigestBridge$Companion { public *; }
+-keep class app.tingshu.reader.web.ZipBridge { public *; }
+-keep class app.tingshu.reader.web.TextBridge { public *; }
+-keep class app.tingshu.reader.web.KeyBridge { public *; }
+-keep class app.tingshu.reader.web.KeyBridge$Companion { public *; }
+-dontwarn java.beans.**
 -keep class org.jsoup.Jsoup { public *; }
 -keep class org.jsoup.nodes.** { public *; }
 -keep class org.jsoup.select.** { public *; }

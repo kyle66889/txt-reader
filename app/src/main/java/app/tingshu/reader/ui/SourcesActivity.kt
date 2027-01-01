@@ -45,6 +45,7 @@ class SourcesActivity : Activity() {
         findViewById<ListView>(R.id.list).apply {
             adapter = this@SourcesActivity.adapter
             setOnItemClickListener { _, _, i, _ -> shown[i].key.let { if (!picked.remove(it)) picked.add(it) }; update() }
+            setOnItemLongClickListener { _, _, i, _ -> menu(shown[i]); true }
         }
         reload()
     }
@@ -101,6 +102,15 @@ class SourcesActivity : Activity() {
         val names = all.filter { it.key in picked }.take(8).joinToString("\n") { it.name }
         AlertDialog.Builder(this).setTitle("删除选中的 ${keys.size} 个书源？").setMessage(names + (if (keys.size > 8) "\n…" else "") + "\n\n已经加入书架的书不受影响。")
             .setNegativeButton("取消", null).setPositiveButton("删除") { _, _ -> store.delete(keys); picked.clear(); reload(); toast("已删除 ${keys.size} 个书源") }.show()
+    }
+
+    private fun menu(r: SourceRow) {
+        val s = store.get(r.key) ?: return
+        val login = s.string("loginUrl")?.trim()?.takeIf { it.startsWith("http", true) }
+        AlertDialog.Builder(this).setTitle(r.name).setItems(arrayOf("打开网站（登录或验证）", "删除")) { _, w ->
+            if (w == 0) startActivity(BrowserActivity.intent(this, login ?: s.base, s))
+            else { picked.clear(); picked.add(r.key); update(); confirmDelete() }
+        }.show()
     }
 
     // ---- 检测 ----

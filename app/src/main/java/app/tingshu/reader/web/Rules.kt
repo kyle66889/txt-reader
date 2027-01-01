@@ -10,7 +10,7 @@ import org.jsoup.select.Elements
 import java.net.URI
 import java.net.URL
 
-class RuleException(message: String) : Exception(message)
+open class RuleException(message: String) : Exception(message)
 
 /** 正则列表规则匹配出的一项，字段规则用 $1、$2 取各组 */
 class Groups(val values: List<String>)
