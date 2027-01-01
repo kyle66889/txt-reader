@@ -39,6 +39,7 @@ object Browser {
     fun init(context: Context) {
         if (app === context.applicationContext) return
         app = context.applicationContext
+        SourceData.init(app!!)
         trusted.clear(); seeded.clear()
         trusted.addAll(prefs(app!!).getStringSet("hosts", emptySet())!!)
     }
@@ -46,7 +47,7 @@ object Browser {
     // ---- 登录、验证 ----
 
     /** 登录状态按整个网站算，子域名也在内 */
-    private fun site(url: String): String {
+    internal fun site(url: String): String {
         val h = Rules.host(url).lowercase()
         val p = h.split('.')
         if (p.size < 3 || p.all { it.toIntOrNull() != null }) return h
@@ -74,14 +75,30 @@ object Browser {
     fun keep(url: String, owner: String) { if (site(url).isNotEmpty() && trusted.add(entry(url, owner))) save() }
     private fun save() { app?.let { prefs(it).edit().putStringSet("hosts", synchronized(trusted) { HashSet(trusted) }).apply() } }
 
+    /** 书源的登录表单访问过 [url]：得到的 cookie 存进浏览器，以后只给这个书源用 */
+    internal fun adopt(url: String, owner: String) {
+        if (locked(url, owner) || site(url).isEmpty()) return
+        val own = Http.cookies(url).ifEmpty { return }
+        keep(url, owner)
+        runCatching { CookieManager.getInstance().run { own.forEach { setCookie(url, "${it.name}=${it.value}; Path=/; Max-Age=31536000") }; flush() } }
+    }
+
+    /** 退出一个网站的登录 */
+    internal fun forget(url: String) {
+        val names = Http.siteCookies(url).keys + runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull().orEmpty().split(";").map { it.substringBefore("=").trim() }.filter { it.isNotEmpty() }
+        val site = site(url)
+        runCatching { CookieManager.getInstance().run { for (h in setOf(Rules.host(url), site, "www.$site", "m.$site")) for (n in names) { setCookie("https://$h/", "$n=; Path=/; Max-Age=0"); setCookie("https://$h/", "$n=; Domain=$site; Path=/; Max-Age=0") }; flush() } }
+        Http.clearSiteCookies(url)
+    }
+
     /** 中途经过的第三方登录页：哪个书源都不能用 */
     const val NOBODY = "-"
 
-    val hasLogins get() = trusted.isNotEmpty()
+    val hasLogins get() = trusted.isNotEmpty() || SourceData.hasLogins
     /** 退出所有网站的登录 */
     fun clearLogins() {
         runCatching { CookieManager.getInstance().run { removeAllCookies(null); flush() }; WebStorage.getInstance().deleteAllData() }
-        Http.clearAllCookies()
+        Http.clearAllCookies(); SourceData.clearLogins()
         trusted.clear(); seeded.clear(); save()
     }
 

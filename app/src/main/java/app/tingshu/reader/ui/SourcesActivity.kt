@@ -24,6 +24,8 @@ class SourcesActivity : Activity() {
     private var shown: List<SourceRow> = emptyList()
     private val picked = HashSet<String>()
     private var filter: SourceState? = null
+    /** 只看自带登录表单的 */
+    private var forms = false
     @Volatile private var cancelled = false
 
     override fun onCreate(state: Bundle?) {
@@ -55,11 +57,12 @@ class SourcesActivity : Activity() {
     private fun reload() {
         all = store.list()
         if (filter != null && all.none { it.state == filter }) filter = null
+        if (forms && all.none { it.form }) forms = false
         show()
     }
 
     private fun show() {
-        shown = if (filter == null) all else all.filter { it.state == filter }
+        shown = if (forms) all.filter { it.form } else if (filter == null) all else all.filter { it.state == filter }
         // 看不见的书源不能还处于选中状态，免得误删
         picked.retainAll(shown.mapTo(HashSet()) { it.key })
         update()
@@ -69,7 +72,7 @@ class SourcesActivity : Activity() {
         fun vis(id: Int, on: Boolean) { findViewById<View>(id).visibility = if (on) View.VISIBLE else View.GONE }
         findViewById<TextView>(R.id.title).text = if (all.isEmpty()) "书源" else "书源 ${all.size}"
         findViewById<CheckBox>(R.id.all).apply { isChecked = shown.isNotEmpty() && picked.size == shown.size; text = "全选（已选 ${picked.size} / ${shown.size}）" }
-        findViewById<TextView>(R.id.filter).text = "筛选：${filter?.label ?: "全部"} ▾"
+        findViewById<TextView>(R.id.filter).text = "筛选：${if (forms) FORMS else filter?.label ?: "全部"} ▾"
         findViewById<TextView>(R.id.empty).text = "还没有书源\n\n点右上角“导入”，可以粘贴书源网址或内容，也可以选 JSON 文件。应用不自带书源。"
         vis(R.id.bar, all.isNotEmpty()); vis(R.id.check, all.isNotEmpty()); vis(R.id.empty, all.isEmpty()); vis(R.id.delete, picked.isNotEmpty())
         findViewById<TextView>(R.id.delete).text = "删除 ${picked.size} 个"
@@ -87,14 +90,15 @@ class SourcesActivity : Activity() {
             view.findViewById<TextView>(R.id.name).text = s.name
             view.findViewById<TextView>(R.id.url).text = if (s.note.isEmpty()) s.url else "${s.note} · ${s.url}"
             view.findViewById<TextView>(R.id.state).apply { text = if (s.state == SourceState.UNKNOWN) "" else s.state.label; setTextColor(getColor(if (s.state == SourceState.DEAD) R.color.brand else R.color.dim)) }
+            view.findViewById<View>(R.id.login).apply { visibility = if (s.form) View.VISIBLE else View.GONE; setOnClickListener { login(s.key) } }
             return view
         }
     }
 
     private fun chooseFilter() {
         val options = listOf(null) + SourceState.entries
-        val names = options.map { o -> "${o?.label ?: "全部"}（${if (o == null) all.size else all.count { it.state == o }}）" }
-        AlertDialog.Builder(this).setTitle("筛选").setItems(names.toTypedArray()) { _, i -> filter = options[i]; show() }.show()
+        val names = options.map { o -> "${o?.label ?: "全部"}（${if (o == null) all.size else all.count { it.state == o }}）" } + all.count { it.form }.let { if (it > 0) listOf("$FORMS（$it）") else emptyList() }
+        AlertDialog.Builder(this).setTitle("筛选").setItems(names.toTypedArray()) { _, i -> forms = i == options.size; filter = options.getOrNull(i); show() }.show()
     }
 
     private fun confirmDelete() {
@@ -104,14 +108,17 @@ class SourcesActivity : Activity() {
             .setNegativeButton("取消", null).setPositiveButton("删除") { _, _ -> store.delete(keys); picked.clear(); reload(); toast("已删除 ${keys.size} 个书源") }.show()
     }
 
+    private fun login(key: String) { store.get(key)?.let { startActivity(LoginActivity.intent(this, it)) } }
+
     private fun menu(r: SourceRow) {
         val s = store.get(r.key) ?: return
         val login = s.string("loginUrl")?.trim()?.takeIf { it.startsWith("http", true) }
-        AlertDialog.Builder(this).setTitle(r.name).setItems(listOfNotNull("打开网站（登录或验证）", "删除", if (Browser.hasLogins) "退出所有网站的登录" else null).toTypedArray()) { _, w ->
-            if (w == 2) { Browser.clearLogins(); toast("已经退出") }
-            else if (w == 0) startActivity(BrowserActivity.intent(this, login ?: s.base, s))
-            else { picked.clear(); picked.add(r.key); update(); confirmDelete() }
-        }.show()
+        val items = listOfNotNull<Pair<String, () -> Unit>>(
+            if (s.hasForm) "登录/设置" to { login(r.key) } else null,
+            "打开网站（登录或验证）" to { startActivity(BrowserActivity.intent(this, login ?: s.base, s)) },
+            "删除" to { picked.clear(); picked.add(r.key); update(); confirmDelete() },
+            if (Browser.hasLogins) "退出所有网站的登录" to { Browser.clearLogins(); toast("已经退出") } else null)
+        AlertDialog.Builder(this).setTitle(r.name).setItems(items.map { it.first }.toTypedArray()) { _, w -> items[w].second() }.show()
     }
 
     // ---- 检测 ----
@@ -132,7 +139,7 @@ class SourcesActivity : Activity() {
                 val count = SourceState.entries.drop(1).joinToString("，") { s -> "${s.label} ${checked.count { it.state == s }} 个" }
                 if (dead.isEmpty()) alert(if (cancelled) "检测已停止" else "检测完成", "$count。") else {
                     // 列出打不开的并全部选中，由用户确认后再删除
-                    filter = SourceState.DEAD
+                    filter = SourceState.DEAD; forms = false
                     picked.clear(); picked.addAll(dead.map { it.key })
                     show()
                     alert("检测完成", "$count。\n\n打不开的已经列出并选中，看过没问题就点下面的“删除”。")
@@ -179,11 +186,13 @@ class SourcesActivity : Activity() {
                 busy.dismiss()
                 reload()
                 r.onSuccess { i ->
-                    val lines = listOfNotNull("新增 ${i.added} 个", if (i.updated > 0) "更新 ${i.updated} 个旧书源的规则" else null, if (i.duplicates > 0) "跳过 ${i.duplicates} 个重复的" else null) +
+                    val lines = listOfNotNull("新增 ${i.added} 个", if (i.updated > 0) "更新 ${i.updated} 个旧书源的规则" else null, if (i.duplicates > 0) "跳过 ${i.duplicates} 个重复的" else null, if (i.relogin > 0) "有 ${i.relogin} 个书源的规则换了，以前填的账号已经清掉，要重新登录" else null) +
                         i.skipped.map { (why, n) -> "跳过 $n 个：$why" }
                     alert("导入完成", lines.joinToString("\n"))
                 }.onFailure { e -> alert("没有导入", when (e) { is java.net.UnknownHostException -> "网址打不开，请检查网络"; is java.io.IOException -> e.message ?: "读取失败"; else -> "内容不是可用的书源" }) }
             }
         }
     }
+
+    private companion object { const val FORMS = "可以登录" }
 }

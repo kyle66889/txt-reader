@@ -34,6 +34,9 @@ class BookSource(val json: JSONObject) {
 
     fun string(k: String): String? = if (json.isNull(k)) null else json.optString(k).takeIf { it.isNotBlank() }
 
+    /** 自带登录或设置表单 */
+    val hasForm: Boolean get() = string("loginUi")?.trim().orEmpty().let { it.length > 4 && (it.startsWith("[") || it.startsWith("{") || it.startsWith("@js:", true) || it.startsWith("<js>", true)) }
+
     /** 搜索时要开浏览器，比较慢 */
     val browserSearch: Boolean get() = "webView" in searchUrl && !Regex("webView[\"']?\\s*:\\s*[\"']?false").containsMatchIn(searchUrl)
 
@@ -74,14 +77,20 @@ data class WebChapter(val title: String, val url: String, val vip: Boolean)
 class WebInfo(val name: String, val author: String, val intro: String, val chapters: List<WebChapter>, val vars: Map<String, String>)
 
 /** 用一个书源完成搜索、取目录、取正文 */
-class SourceClient(val source: BookSource, private val timeout: Int = 15_000, private val fetch: (Request, Int, Boolean) -> Response = Http::fetch) {
-    private val headers: Map<String, String> by lazy {
+class SourceClient internal constructor(val source: BookSource, private val timeout: Int, private val session: LoginSession?, private val fetch: (Request, Int, Boolean) -> Response) {
+    constructor(source: BookSource, timeout: Int = 15_000, fetch: (Request, Int, Boolean) -> Response = Http::fetch) : this(source, timeout, null, fetch)
+
+    // 取请求头的脚本本身不能再依赖请求头。两个线程各算一遍也没关系，但不能互相等
+    private val resolving = ThreadLocal<Boolean>()
+    private val fixed: Map<String, String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
         val h = source.string("header") ?: return@lazy emptyMap()
         val t = h.trim()
-        Request.headers(if (t.startsWith("@js:", true) || t.startsWith("<js>", true)) Rules.text(runCatching { Rules("", source.base, scope()).string(t) }.getOrDefault("")) else t)
+        resolving.set(true)
+        try { Request.headers(if (t.startsWith("@js:", true) || t.startsWith("<js>", true)) Rules.text(runCatching { Rules("", source.base, scope()).string(t) }.getOrDefault("")) else t) } finally { resolving.remove() }
     }
-    // 取请求头的脚本本身不能再依赖请求头
-    private val js: Js by lazy { Js(source.string("jsLib"), { r, follow -> send(r, follow) }, emptyMap(), source.key) }
+    /** 书源写的请求头，加上用户登录后得到的 */
+    private val headers: Map<String, String> get() = if (resolving.get() == true) emptyMap() else Request.headers(SourceData.of(source.key)[SourceData.HEADER]).let { login -> if (login.isEmpty()) fixed else fixed.filterKeys { k -> login.keys.none { it.equals(k, true) } } + login }
+    private val js: Js by lazy { Js(source.string("jsLib"), { r, follow -> send(r, follow) }, { headers }, source.key, session) }
 
     private val gap: Long = source.string("concurrentRate")?.let { r ->
         val p = r.split("/").mapNotNull { it.trim().toLongOrNull() }
@@ -91,6 +100,15 @@ class SourceClient(val source: BookSource, private val timeout: Int = 15_000, pr
 
     private fun send(r: Request, follow: Boolean = true): Response {
         r.owner = source.key
+        if (session != null) {
+            val t = System.currentTimeMillis()
+            session.sites.add(r.url)
+            try { return deliver(r, follow).also { session.sites.add(it.url) } } finally { Js.extend(System.currentTimeMillis() - t) }
+        }
+        return deliver(r, follow)
+    }
+
+    private fun deliver(r: Request, follow: Boolean): Response {
         if (gap > 0) synchronized(this) {
             val wait = last + gap - System.currentTimeMillis()
             if (wait > 0) Thread.sleep(wait)
@@ -109,9 +127,18 @@ class SourceClient(val source: BookSource, private val timeout: Int = 15_000, pr
     val agent: String get() = Browser.agent(headers)
 
     internal fun scope(vars: MutableMap<String, String> = HashMap(), extra: Map<String, Any?> = emptyMap()) = Rules.Scope(js, vars,
-        mapOf("source" to SourceBridge(source), "src" to "", "book" to emptyMap<String, Any>()) + extra)
+        mapOf("source" to SourceBridge(source) { headers }, "src" to "", "book" to emptyMap<String, Any>()) + extra)
 
-    private fun load(url: String): Response = send(Request.parse(url, headers))
+    /** 运行登录表单里的脚本，[input] 是用户填的内容 */
+    internal fun run(code: String, input: Map<String, String>): Any? = Rules("", source.base, scope()).js(code, input)
+
+    private fun load(url: String, extra: Map<String, Any?> = emptyMap()): Response {
+        val r = send(Request.parse(url, headers))
+        // 书源自己检查有没有登录、解密内容的脚本。它出错时照常用原来的内容
+        val check = source.string("loginCheckJs") ?: return r
+        return try { (Rules(r.body(), source.base, scope(extra = mapOf("key" to null, "page" to 1, "ruleUrl" to url) + extra)).js(check, ScriptResponse(r, source.key)) as? ScriptResponse)?.r ?: r }
+        catch (e: VerifyException) { throw e } catch (e: ScriptMessage) { throw e } catch (e: InterruptedException) { throw e } catch (e: Exception) { r }
+    }
 
     /** 搜索请求的网址（可能带 ,{选项}） */
     fun searchUrl(key: String, page: Int = 1, vars: MutableMap<String, String> = HashMap()): String {
@@ -129,7 +156,7 @@ class SourceClient(val source: BookSource, private val timeout: Int = 15_000, pr
 
     fun search(key: String, page: Int = 1): List<WebResult> {
         val vars = HashMap<String, String>()
-        val r = load(searchUrl(key, page, vars))
+        val r = load(searchUrl(key, page, vars), mapOf("key" to key, "page" to page))
         val rule = source.rules("ruleSearch")
         val sc2 = scope(vars, mapOf("key" to key, "page" to page, "src" to r.body()))
         val items = listOf(Rules(r.body(), r.url, sc2), rule["bookList"].orEmpty())

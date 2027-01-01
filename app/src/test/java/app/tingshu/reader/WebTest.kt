@@ -64,7 +64,7 @@ class MockSite {
         log.add("$method $path $body".trim())
         val (status, type, bytes) = reply(path, body, head.toString())
         s.getOutputStream().apply {
-            write("HTTP/1.1 $status X\r\n${if (status == 302) "Location: ${String(bytes)}\r\n" else ""}Content-Type: $type\r\nSet-Cookie: sid=abc; Path=/\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
+            write("HTTP/1.1 $status X\r\n${if (status == 302) "Location: ${String(bytes)}\r\n" else ""}Content-Type: $type\r\nSet-Cookie: sid=abc; Path=/\r\n${if (path == "/login" && "psw=right" in body && "code=7k2p" in body) "Set-Cookie: token=secret; Path=/; HttpOnly\r\n" else ""}Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
             write(bytes); flush()
         }
     }
@@ -91,6 +91,11 @@ class MockSite {
             path == "/c/1.html" -> html("<div id='content'><script>x()</script>第1章 标题1<br><br>　　本章第一页。<br>请记住本站网址<br>${para(1)}</div><a id='nx' href='/c/1_2.html'>下一页</a>")
             path == "/c/1_2.html" -> html("<div id='content'>　　本章第二页。</div><a id='nx' href='/c/2.html'>下一章</a>")
             path.startsWith("/c/") -> path.filter { it.isDigit() }.toInt().let { html("<div id='content'><p>${para(it)}</p></div><a id='nx' href='/c/${it + 1}.html'>下一章</a>") }
+            path == "/code.png" -> Triple(200, "image/png", java.io.ByteArrayOutputStream().also { o -> Bitmap.createBitmap(160, 60, Bitmap.Config.ARGB_8888).also { b -> Canvas(b).run { drawColor(-1); drawText("7k2p", 20f, 45f, android.graphics.Paint().apply { textSize = 44f }) } }.compress(Bitmap.CompressFormat.PNG, 100, o) }.toByteArray())
+            path == "/login" -> html(if ("psw=right" in body && "code=7k2p" in body) "ok" else "密码错误")
+            path.startsWith("/member") -> html(if ("token=secret" in head || "x-token: t1" in head.lowercase()) item(1, "会员的书") else "<p>请先登录</p>")
+            path.startsWith("/away") -> Triple(302, "text/html", "http://localhost:${server.localPort}/echo".toByteArray())
+            path == "/echo" -> html(head.replace("\r\n", "|"))
             path == "/lib.js" -> Triple(200, "text/javascript", "function shared(s) { return '<' + s + '>' }".toByteArray())
             path == "/verify" || path == "/" && verifyHome -> if ("pass=1" in head) html(item(3, "山中验证")) else Triple(403, "text/html", "<title>Just a moment...</title><script>window._cf_chl_opt={}</script>".toByteArray())
             path == "/cookie" && "token=secret" in head -> html("secret")

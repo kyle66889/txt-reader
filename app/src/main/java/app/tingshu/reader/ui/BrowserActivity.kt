@@ -66,7 +66,7 @@ class BrowserActivity : Activity() {
     override fun onDestroy() { web?.run { (parent as? android.view.ViewGroup)?.removeView(this); destroy() }; web = null; super.onDestroy() }
 
     companion object {
-        fun intent(c: Context, url: String, s: BookSource) = Intent(c, BrowserActivity::class.java).putExtra("url", url).putExtra("title", s.name).putExtra("owner", s.key)
+        fun intent(c: Context, url: String, s: BookSource, title: String = "") = Intent(c, BrowserActivity::class.java).putExtra("url", url).putExtra("title", title.ifBlank { s.name }).putExtra("owner", s.key)
             .putExtra("agent", runCatching { SourceClient(s).agent }.getOrDefault(Http.AGENT))
     }
 }

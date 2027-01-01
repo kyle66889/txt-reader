@@ -21,7 +21,7 @@ import java.util.concurrent.ConcurrentHashMap
  * 运行书源里的 JS。书源来自网上，脚本不可信：只能碰到 [JavaBridge] 里列出的方法，
  * 不能访问其他 Java 类，也不能读写手机上的文件；运行时间有上限。
  */
-class Js(private val lib: String?, private val send: (Request, Boolean) -> Response, private val headers: Map<String, String>, private val owner: String) {
+class Js internal constructor(private val lib: String?, private val send: (Request, Boolean) -> Response, private val headers: () -> Map<String, String>, private val owner: String, private val session: LoginSession? = null) {
     private var scope: ScriptableObject? = null
 
     @Synchronized fun eval(code: String, input: Any?, rules: Rules): Any? {
@@ -39,11 +39,11 @@ class Js(private val lib: String?, private val send: (Request, Boolean) -> Respo
             val s = cx.newObject(root).apply { prototype = root; parentScope = null }
             fun put(k: String, v: Any?) = ScriptableObject.putProperty(s, k, toJs(cx, s, v))
             for ((k, v) in rules.scope.bindings) put(k, v)
-            put("cookie", CookieBridge(owner))
-            put("cache", CacheBridge)
-            put("result", input)
+            put("cookie", CookieBridge(owner, session))
+            put("cache", CacheBridge(owner, session != null))
+            put("result", if (input is Map<*, *>) map(input, s) else input)
             put("baseUrl", rules.baseUrl)
-            ScriptableObject.putProperty(s, "java", Context.javaToJS(JavaBridge(rules, input, send, headers, s, owner), s))
+            ScriptableObject.putProperty(s, "java", Context.javaToJS(JavaBridge(rules, input, send, headers, s, owner, session), s))
             for (k in listOf("book", "chapter")) (ScriptableObject.getProperty(s, k) as? NativeObject)?.let { ScriptableObject.callMethod(cx, root, "__variables", arrayOf(it, ScriptableObject.getProperty(s, "java"))) }
             val out = try { cx.evaluateString(s, code, "rule", 1, null) } catch (e: EvaluatorException) {
                 // 有的规则直接写 return，放进函数里再试；还是不行就报原来的错
@@ -53,6 +53,10 @@ class Js(private val lib: String?, private val send: (Request, Boolean) -> Respo
             return fromJs(cx, s, out)
         } catch (e: WrappedException) {
             throw e.wrappedException
+        } catch (e: JavaScriptException) {
+            // 书源作者写给用户看的话，例如“请先填写账号”
+            val v = e.value
+            throw ScriptMessage(Context.toString(if (v is Scriptable) ScriptableObject.getProperty(v, "message").takeIf { it is CharSequence } ?: v else v).take(300))
         } catch (e: RhinoException) {
             throw RuleException("书源脚本出错：${e.message?.take(120)}")
         } catch (e: TimeUp) {
@@ -123,11 +127,23 @@ class Js(private val lib: String?, private val send: (Request, Boolean) -> Respo
                 instructionObserverThreshold = 20_000
                 maximumInterpreterStackDepth = 3_000 // 解释模式下递归占的是堆内存，不限制会把内存吃光
             }
-            override fun observeInstructionCount(cx: Context, n: Int) { if (System.currentTimeMillis() > (cx.getThreadLocal(DEADLINE) as? Long ?: Long.MAX_VALUE)) throw TimeUp() }
+            override fun observeInstructionCount(cx: Context, n: Int) { if (Thread.currentThread().isInterrupted || System.currentTimeMillis() > (cx.getThreadLocal(DEADLINE) as? Long ?: Long.MAX_VALUE)) throw TimeUp() }
         }
         private val RETURN = Regex("\\breturn\\b")
         /** book、chapter 的 getVariable / putVariable 和 java.get / java.put 存在同一处 */
-        private const val PRELUDE = "[['size', function () { return this.length }], ['get', function (i) { return this[i] }], ['toArray', function () { return this }], ['isEmpty', function () { return this.length == 0 }]]" +
+        /** 脚本里既能写 map.get("账号")，也能写 map["账号"] */
+        internal fun map(m: Map<*, *>, top: Scriptable = ScriptRuntime.getTopCallScope(Context.getCurrentContext())): Any {
+            val cx = Context.getCurrentContext()
+            val o = cx.newObject(top)
+            for ((k, v) in m) ScriptableObject.putProperty(o, k.toString(), v?.toString())
+            return ScriptableObject.callMethod(cx, top, "__map", arrayOf(o))
+        }
+        private const val PRELUDE = "function __map(o) { function def(k, f) { Object.defineProperty(o, k, { value: f, enumerable: false, writable: true, configurable: true }) }" +
+            "def('get', function (k) { return Object.prototype.hasOwnProperty.call(this, k) ? this[k] : null }); def('put', function (k, v) { this[k] = v }); def('remove', function (k) { delete this[k] });" +
+            "def('containsKey', function (k) { return Object.prototype.hasOwnProperty.call(this, k) }); def('size', function () { return Object.keys(this).length }); def('isEmpty', function () { return Object.keys(this).length == 0 });" +
+            "def('toString', function () { var t = this; return '{' + Object.keys(t).map(function (k) { return k + '=' + t[k] }).join(', ') + '}' });" +
+            "def(Symbol.iterator, function () { var t = this; return Object.keys(t).map(function (k) { return [k, t[k]] })[Symbol.iterator]() }); return o }" +
+            "[['size', function () { return this.length }], ['get', function (i) { return this[i] }], ['toArray', function () { return this }], ['isEmpty', function () { return this.length == 0 }]]" +
             ".forEach(function (p) { Object.defineProperty(Array.prototype, p[0], { value: p[1], enumerable: false }) });" +
             "function JavaImporter() { var o = {}; o.importPackage = function () { for (var i = 0; i < arguments.length; i++) for (var k in arguments[i]) o[k] = arguments[i][k] };" +
             "o.importClass = function () { for (var i = 0; i < arguments.length; i++) o[__name(arguments[i], Packages)] = arguments[i] };" +
@@ -148,7 +164,7 @@ class Js(private val lib: String?, private val send: (Request, Boolean) -> Respo
             "javax.crypto.Cipher" to javax.crypto.Cipher::class.java, "javax.crypto.spec.SecretKeySpec" to javax.crypto.spec.SecretKeySpec::class.java,
             "javax.crypto.SecretKeyFactory" to KeyBridge.Companion, "javax.crypto.spec.DESKeySpec" to javax.crypto.spec.DESKeySpec::class.java, "javax.crypto.spec.DESedeKeySpec" to javax.crypto.spec.DESedeKeySpec::class.java,
             "javax.crypto.spec.IvParameterSpec" to javax.crypto.spec.IvParameterSpec::class.java, "javax.crypto.spec.GCMParameterSpec" to javax.crypto.spec.GCMParameterSpec::class.java,
-            "cn.hutool.core.util.ZipUtil" to ZipBridge, "cn.hutool.crypto.digest.DigestUtil" to DigestBridge.Companion,
+            "cn.hutool.core.util.ZipUtil" to ZipBridge, "io.legado.app.help.http.StrResponse" to ScriptResponse::class.java, "cn.hutool.crypto.digest.DigestUtil" to DigestBridge.Companion,
         )
         private val plain = CLASSES.values.mapNotNullTo(HashSet()) { (it as? Class<*>)?.name } + listOf("java.util.Base64\$Encoder", "java.util.Base64\$Decoder", "java.util.Arrays\$ArrayList")
         private val shutter = ClassShutter { n -> n in open || n in plain || n == "java.lang.Object" || n.startsWith("org.jsoup.nodes.") || n.startsWith("org.jsoup.select.") }
@@ -157,7 +173,11 @@ class Js(private val lib: String?, private val send: (Request, Boolean) -> Respo
 
 /** 脚本里 java.get / java.post / java.connect 的返回值 */
 @Suppress("unused")
-class ScriptResponse internal constructor(private val r: Response, private val owner: String) {
+class ScriptResponse internal constructor(internal val r: Response, private val owner: String, private val ms: Long = 0) {
+    constructor(url: String?, body: String?) : this(Response(url.orEmpty(), 200, emptyMap(), body.orEmpty()), "")
+    /** 这个网站现在的 cookie */
+    fun cookies(): Any = Js.map(if (Browser.locked(r.url, owner)) emptyMap<String, String>() else Http.siteCookies(r.url) + r.newCookies)
+    fun callTime(): Int = ms.toInt()
     fun body(): String = r.body()
     fun url(): String = r.url
     fun code(): Int = r.code
@@ -173,17 +193,23 @@ class ScriptResponse internal constructor(private val r: Response, private val o
 
 /** 脚本里的 java 对象，方法名沿用 Legado 书源的约定 */
 @Suppress("unused", "FunctionName")
-class JavaBridge internal constructor(private var rules: Rules, private var content: Any?, private val send: (Request, Boolean) -> Response, private val headers: Map<String, String>, private val scope: Scriptable, private val owner: String) {
-    private fun request(url: Any?) = Request.parse(Rules.resolve(rules.baseUrl, Rules.text(url)), headers)
+class JavaBridge internal constructor(private var rules: Rules, private var content: Any?, private val send: (Request, Boolean) -> Response, private val headers: () -> Map<String, String>, private val scope: Scriptable, private val owner: String, private val session: LoginSession?) {
+    private fun request(url: Any?) = Request.parse(Rules.resolve(rules.baseUrl, Rules.text(url)), headers())
     private fun map(h: Any?): Map<String, String> = (h as? Map<*, *>)?.entries?.associate { it.key.toString() to it.value.toString() } ?: emptyMap()
 
     fun ajax(url: Any?): String = send(request((url as? List<*>)?.firstOrNull() ?: url), true).body()
     fun connect(url: String) = ScriptResponse(send(request(url), true), owner)
-    fun get(url: String, h: Any?) = ScriptResponse(send(Request(Request.encode(url, null), headers = headers + map(h)), false), owner)
-    fun post(url: String, body: String, h: Any?) = ScriptResponse(send(Request(Request.encode(url, null), "POST", headers + map(h), body), false), owner)
+    fun get(url: String, h: Any?) = ScriptResponse(send(Request(Request.encode(url, null), headers = map(h)), false), owner)
+    fun post(url: String, body: String, h: Any?) = ScriptResponse(send(Request(Request.encode(url, null), "POST", map(h), body), false), owner)
+    fun get(url: String, h: Any?, timeout: Any?) = get(url, h)
+    fun post(url: String, body: String, h: Any?, timeout: Any?) = post(url, body, h)
+    fun connect(url: String, h: Any?) = ScriptResponse(send(request(url).with(map(h as? Map<*, *> ?: Request.headers(text(h)))), true), owner)
+    fun connect(url: String, h: Any?, timeout: Any?) = connect(url, h)
 
-    fun get(key: String): String = rules.scope.vars[key].orEmpty()
-    fun put(key: String, value: Any?): String = Rules.text(value).also { rules.scope.vars[key] = it }
+    /** 登录表单里存的东西，以后搜索、阅读的规则也要读得到 */
+    fun get(key: String): String = (if (session == null) rules.scope.vars[key] else null) ?: source.get(key)
+    fun put(key: String, value: Any?): String = if (session != null) source.put(key, value) else Rules.text(value).also { rules.scope.vars[key] = it }
+    private val source get() = rules.scope.bindings["source"] as? SourceBridge ?: throw RuleException("没有书源")
 
     fun setContent(c: Any?) { content = unwrap(c); rules = rules.on(content ?: "") }
     fun setContent(c: Any?, base: String?) { content = unwrap(c); rules = Rules(content, base ?: rules.baseUrl, rules.scope) }
@@ -254,7 +280,16 @@ class JavaBridge internal constructor(private var rules: Rules, private var cont
     fun s2t(s: String): String = convert("Simplified-Traditional", s)
     private fun convert(id: String, s: String) = if (android.os.Build.VERSION.SDK_INT >= 29) android.icu.text.Transliterator.getInstance(id).transliterate(s) else s
     fun ajaxAll(urls: Any?): Any = Context.getCurrentContext().newArray(scope, (urls as? List<*>).orEmpty().map { Context.javaToJS(connect(Rules.text(it)), scope) }.toTypedArray())
-    fun head(url: String, h: Any?) = ScriptResponse(send(Request(Request.encode(url, null), "HEAD", headers + map(h)), false), owner)
+    fun ajaxAll(urls: Any?, skip: Any?): Any = ajaxAll(urls)
+    /** 测速：连不上的也要有结果，不能让整个脚本停下 */
+    fun ajaxTestAll(urls: Any?, timeout: Any?): Any = Context.getCurrentContext().newArray(scope, (urls as? List<*>).orEmpty().map { u ->
+        val t = System.currentTimeMillis()
+        val r = try { send(request(u), true) } catch (e: HttpException) { Response(Rules.text(u), e.code, emptyMap(), "") } catch (e: Exception) { null }
+        Context.javaToJS(ScriptResponse(r ?: Response(Rules.text(u), 0, emptyMap(), e(t)), owner, if (r == null) -1 else System.currentTimeMillis() - t), scope)
+    }.toTypedArray())
+    fun ajaxTestAll(urls: Any?, timeout: Any?, skip: Any?): Any = ajaxTestAll(urls, timeout)
+    private fun e(t: Long) = "连不上（${System.currentTimeMillis() - t} 毫秒）"
+    fun head(url: String, h: Any?) = ScriptResponse(send(Request(Request.encode(url, null), "HEAD", map(h)), false), owner)
     fun getWebViewUA(): String = Http.AGENT
     fun getSource(): Any? = rules.scope.bindings["source"]
     fun webView(html: Any?, url: Any?, js: Any?): String = browse(html, url, js, null)
@@ -262,26 +297,83 @@ class JavaBridge internal constructor(private var rules: Rules, private var cont
     fun webViewGetSource(html: Any?, url: Any?, js: Any?, regex: String): String = browse(html, url, js, regex)
     private fun text(v: Any?) = unwrap(v)?.takeIf { it !is Undefined }?.toString()?.takeIf { it.isNotBlank() }
     private fun browse(html: Any?, url: Any?, js: Any?, regex: String?): String {
-        val q = text(url)?.let { request(it) } ?: Request(rules.baseUrl.substringBefore(","), headers = headers)
+        val q = text(url)?.let { request(it) } ?: Request(rules.baseUrl.substringBefore(","), headers = headers())
         val start = System.currentTimeMillis()
         // 等网页打开的时间不算在脚本的运行时限里
         q.owner = owner
         try { return Browser.load(q, text(html), text(js), regex?.let { Regex(it) }).html } finally { Js.extend(System.currentTimeMillis() - start) }
     }
     /** 验证和登录只能由用户自己做：先停下来提示，用户打开网站完成后再重试 */
-    fun startBrowser(url: Any?, title: Any?): Any? = throw VerifyException(text(url)?.let { Rules.resolve(rules.baseUrl, it) } ?: rules.baseUrl)
-    fun startBrowserAwait(url: Any?, title: Any?, refetch: Any?): Any? = startBrowser(url, title)
-    fun getVerificationCode(url: Any?): String { startBrowser(rules.baseUrl, null); return "" }
-    fun startBrowserAwait(url: Any?, title: Any?): Any? = startBrowser(url, title)
+    fun startBrowser(url: Any?, title: Any?): Any? = browse(url, title, false)
+    fun startBrowser(url: Any?, title: Any?, html: Any?): Any? = browse(url, title, false)
+    fun startBrowserAwait(url: Any?, title: Any?): Any? = startBrowserAwait(url, title, true)
+    fun startBrowserAwait(url: Any?, title: Any?, refetch: Any?): Any? {
+        val u = browse(url, title, true)
+        return ScriptResponse(if (refetch == false) Response(u, 200, emptyMap(), "") else runCatching { send(request(u), true) }.getOrElse { Response(u, 200, emptyMap(), "") }, owner)
+    }
+    private fun browse(url: Any?, title: Any?, wait: Boolean): String {
+        val u = text(url)?.let { Rules.resolve(rules.baseUrl, it) } ?: rules.baseUrl
+        val s = session?.screen ?: throw VerifyException(u)
+        if (!paused { s.browse(u, text(title).orEmpty(), wait) } && wait) throw ScriptMessage("网页里没有点“完成”，登录没有保存")
+        return u
+    }
+    /** 等用户操作的时间不算在脚本的运行时限里 */
+    private fun <T> paused(f: () -> T): T { val t = System.currentTimeMillis(); try { return f() } finally { Js.extend(System.currentTimeMillis() - t) } }
+    fun getVerificationCode(url: Any?): String {
+        val s = session?.screen ?: throw VerifyException(rules.baseUrl)
+        val u = text(url).orEmpty()
+        val image = (if (u.startsWith("data:", true)) runCatching { Crypto.unbase64(u.substringAfter(",")) }.getOrNull() else send(request(u).also { it.binary = true }, true).raw) ?: throw ScriptMessage("没有取到验证码图片")
+        return paused { s.captcha(image) }?.trim()?.ifEmpty { null } ?: throw ScriptMessage("没有填验证码")
+    }
+
+    // ---- 只在登录表单里有用的 ----
+    fun reLoginView(): Any? { session?.screen?.reload(); return null }
+    fun reLoginView(v: Any?): Any? = reLoginView()
+    fun reUiView(): Any? = reLoginView()
+    fun reUiView(v: Any?): Any? = reLoginView()
+    fun upLoginData() = Unit
+    fun upLoginData(v: Any?) { (v as? Map<*, *>)?.let { m -> val add = m.entries.associate { it.key.toString() to Rules.text(it.value) }; source.merge(add) } }
+    fun copyText(v: Any?) { session?.screen?.copy(Rules.text(v)) }
+    fun openUrl(url: Any?): Any? { val u = text(url) ?: return null; session?.screen?.run { if (u.startsWith("http", true)) browse(u, "", false) else open(u) }; return null }
+    fun openUrl(url: Any?, type: Any?): Any? = openUrl(url)
+    fun openVideoPlayer(url: Any?, title: Any?) = toast("这个应用不能放视频")
+    fun openVideoPlayer(url: Any?, title: Any?, full: Any?) = openVideoPlayer(url, title)
+    fun refreshExplore() = Unit
+    fun refreshBookInfo() = Unit
+    fun refreshBookToc() = Unit
+    fun refreshContent() = Unit
+    fun getVariable(): String = source.getVariable()
+    fun setVariable(v: Any?) = source.setVariable(v)
+    fun putVariable(v: Any?) = source.setVariable(v)
+    fun getKey(): String = source.getKey()
+    fun getLoginInfo(): String? = source.getLoginInfo()
+    fun getLoginInfoMap(): Any? = source.getLoginInfoMap()
+    fun putLoginInfo(v: Any?) = source.putLoginInfo(v)
+    fun getLoginHeader(): String? = source.getLoginHeader()
+    fun putLoginHeader(v: Any?) = source.putLoginHeader(v)
+    fun removeLoginHeader() = source.removeLoginHeader()
+    fun getUserAgent(): String = Browser.agent(headers())
+    fun removeCookie(url: String) = CookieBridge(owner, session).removeCookie(url)
+    fun clearCookie(url: String) = removeCookie(url)
+
+    // ---- loginCheckJs 里用的：刚才请求的网址，以及再请求一次 ----
+    fun getRuleUrl(): String = Rules.text(rules.scope.bindings["ruleUrl"]).ifEmpty { rules.baseUrl }
+    fun getUrl(): String = getRuleUrl()
+    fun getHeaderMap(): Any = Js.map(headers())
+    fun initUrl() = Unit
+    fun getStrResponse(): Any = connect(getRuleUrl())
+    fun getStrResponse(a: Any?, b: Any?): Any = getStrResponse()
+    fun getStrResponse(a: Any?, b: Any?, c: Any?): Any = getStrResponse()
+    fun getResponse(): Any = getStrResponse()
     fun randomUUID(): String = UUID.randomUUID().toString()
     fun log(v: Any?): Any? { Log.d("TingshuSource", Rules.text(v).take(300)); return v }
-    fun toast(v: Any?) { log(v) }
-    fun longToast(v: Any?) { log(v) }
+    fun toast(v: Any?) { log(v); session?.screen?.say(Rules.text(v)) }
+    fun longToast(v: Any?) = toast(v)
 }
 
 /** 脚本里的 source 对象。应用不支持登录，和登录有关的一律返回空 */
 @Suppress("unused")
-class SourceBridge internal constructor(s: BookSource) {
+class SourceBridge internal constructor(s: BookSource, private val headers: () -> Map<String, String> = { emptyMap() }) {
     @JvmField val bookSourceUrl: String = s.url
     @JvmField val bookSourceName: String = s.name
     @JvmField val bookSourceGroup: String = s.group
@@ -289,48 +381,68 @@ class SourceBridge internal constructor(s: BookSource) {
     @JvmField val header: String? = s.string("header")
     @JvmField val searchUrl: String = s.searchUrl
     @JvmField val lastUpdateTime: Double = s.updated.toDouble()
-    private val memory = saved.getOrPut(s.key) { ConcurrentHashMap() }
+    @JvmField val variableComment: String = s.string("variableComment").orEmpty()
+    @JvmField val loginUrl: String? = s.string("loginUrl")
+    @JvmField val loginUi: String? = s.string("loginUi")
+    private val data = SourceData.of(s.key)
 
     fun getKey(): String = bookSourceUrl
     fun getTag(): String = bookSourceName
-    fun getVariable(): String = memory["\u0000"].orEmpty()
-    fun setVariable(v: Any?) { memory["\u0000"] = Rules.text(v) }
-    fun get(k: String): String = memory[k].orEmpty()
-    fun put(k: String, v: Any?): String = Rules.text(v).also { memory[k] = it }
-    // 脚本自己弹出的登录表单还没有做；没登录时返回空，书源就按游客处理
-    fun getLoginHeader(): String? = null
-    fun getLoginInfo(): String? = null
-    fun getLoginInfoMap(): Any? = Context.getCurrentContext().evaluateString(ScriptRuntime.getTopCallScope(Context.getCurrentContext()), "({ get: function () { return null } })", "login", 1, null)
-    fun getLoginHeaderMap(): Any? = getLoginInfoMap()
-    fun removeLoginHeader() = Unit
-    fun removeLoginInfo() = Unit
-    fun getSource() = this
+    fun getVariable(): String = data[SourceData.VARIABLE].orEmpty()
+    fun setVariable(v: Any?) { data[SourceData.VARIABLE] = Rules.text(v) }
+    fun putVariable(v: Any?) = setVariable(v)
+    fun get(k: String): String = data["v:$k"].orEmpty()
+    fun put(k: String, v: Any?): String = Rules.text(v).also { data["v:$k"] = it }
 
-    private companion object { val saved = ConcurrentHashMap<String, ConcurrentHashMap<String, String>>() }
+    /** 用户在登录表单里填的内容 */
+    fun getLoginInfo(): String? = data[SourceData.ACCOUNT]
+    fun getLoginInfoMap(): Any? = Js.map(Request.headers(getLoginInfo()))
+    fun putLoginInfo(v: Any?) { data[SourceData.ACCOUNT] = json(v) }
+    fun putLoginInfoMap(v: Any?) = putLoginInfo(v)
+    fun removeLoginInfo() { data[SourceData.ACCOUNT] = null }
+    internal fun merge(m: Map<String, String>) = putLoginInfo(Request.headers(getLoginInfo()) + m)
+
+    /** 登录之后要带在请求里的凭据 */
+    fun getLoginHeader(): String? = data[SourceData.HEADER]
+    fun getLoginHeaderMap(): Any? = Js.map(Request.headers(getLoginHeader()))
+    fun putLoginHeader(v: Any?) { data[SourceData.HEADER] = json(v) }
+    fun removeLoginHeader() { data[SourceData.HEADER] = null }
+    private fun json(v: Any?) = (v as? Map<*, *>)?.let { m -> JSONObject(m.entries.associate { it.key.toString() to Rules.text(it.value) }).toString() } ?: Rules.text(v)
+
+    fun getHeaderMap(): Any = Js.map(headers())
+    fun getHeaderMap(login: Any?): Any = getHeaderMap()
+    fun refreshJSLib() = Unit
+    fun refreshExplore() = Unit
+    fun getSource() = this
 }
 
 /** 脚本里的 cookie 对象，只管本应用搜书时收到的 cookie，退出应用就没了 */
 @Suppress("unused")
-class CookieBridge internal constructor(private val owner: String) {
-    private fun ok(url: String) = !Browser.locked(if (url.startsWith("http", true)) url else "http://$url", owner)
-    fun getCookie(url: String): String = if (!ok(url)) "" else Http.cookies(url).joinToString("; ") { "${it.name}=${it.value}" }
-    fun getKey(url: String, key: String): String = if (ok(url)) Http.cookie(url, key).orEmpty() else ""
-    fun setCookie(url: String, cookie: String?) { if (ok(url)) Http.setCookies(url, cookie.orEmpty()) }
+class CookieBridge internal constructor(private val owner: String, private val session: LoginSession? = null) {
+    private fun full(url: String) = if (url.startsWith("http", true)) url else "http://$url"
+    private fun ok(url: String) = !Browser.locked(full(url), owner)
+    fun getCookie(url: String): String = if (!ok(url)) "" else Http.siteCookies(url).entries.joinToString("; ") { "${it.key}=${it.value}" }
+    fun getKey(url: String, key: String): String = if (ok(url)) Http.siteCookies(url)[key].orEmpty() else ""
+    fun setCookie(url: String, cookie: String?) { if (ok(url)) { Http.setSiteCookies(url, cookie.orEmpty()); session?.sites?.add(full(url)) } }
+    fun setWebCookie(url: String, cookie: String?) = setCookie(url, cookie)
     fun replaceCookie(url: String, cookie: String?) = setCookie(url, cookie)
-    fun removeCookie(url: String) { if (ok(url)) Http.clearCookies(url) }
+    fun removeCookie(url: String) { if (ok(url)) if (session != null) Browser.forget(full(url)) else Http.clearSiteCookies(url) }
 }
-
-/** 脚本里的 cache 对象，只存在内存里 */
-@Suppress("unused")
-object CacheBridge {
-    private val map = object : LinkedHashMap<String, String>(64, 0.75f, true) { override fun removeEldestEntry(e: Map.Entry<String, String>) = size > 200 }
-    fun get(k: String): String? = synchronized(map) { map[k] }
-    fun put(k: String, v: Any?) { synchronized(map) { map[k] = Rules.text(v).take(1 shl 20) } }
-    fun put(k: String, v: Any?, seconds: Int) = put(k, v)
-    fun delete(k: String) { synchronized(map) { map.remove(k) } }
+/** 每个书源各用各的。登录时存的（例如 token）要留到下次启动 */
+class CacheBridge internal constructor(private val owner: String, private val keep: Boolean) {
+    private val data = SourceData.of(owner)
+    fun get(k: String): String? = synchronized(map) { map["$owner\n$k"] } ?: data["c:$k"]
+    fun put(k: String, v: Any?) {
+        val s = Rules.text(v).take(1 shl 20)
+        synchronized(map) { map["$owner\n$k"] = s }
+        if (keep || data["c:$k"] != null) data["c:$k"] = s
+    }
+    fun put(k: String, v: Any?, seconds: Any?) = put(k, v)
+    fun delete(k: String) { synchronized(map) { map.remove("$owner\n$k") }; data["c:$k"] = null }
     fun getFromMemory(k: String) = get(k)
     fun putMemory(k: String, v: Any?) = put(k, v)
     fun deleteMemory(k: String) = delete(k)
+    private companion object { val map = object : LinkedHashMap<String, String>(64, 0.75f, true) { override fun removeEldestEntry(e: Map.Entry<String, String>) = size > 200 } }
 }
 
 /** 脚本里的 org.jsoup.Jsoup，只提供解析，不能联网或读文件 */

@@ -18,6 +18,9 @@ class Request(val url: String, val method: String = "GET", val headers: Map<Stri
     val browser: Boolean = false, val js: String? = null) {
     /** 发出请求的书源，决定能不能用上用户的登录状态 */
     internal var owner = ""
+    /** 要图片等原始内容，不只是文字 */
+    internal var binary = false
+    internal fun with(h: Map<String, String>) = Request(url, method, headers + h, body, charset, browser, js)
     companion object {
         fun parse(raw: String, base: Map<String, String> = emptyMap()): Request {
             val m = Rules.OPTIONS.find(raw)
@@ -70,8 +73,9 @@ class Request(val url: String, val method: String = "GET", val headers: Map<Stri
 /** 服务器有响应但不是成功状态，和“连不上”区分开 */
 class HttpException(val code: Int) : IOException("网站返回错误 $code")
 
-class Response(val url: String, val code: Int, private val head: Map<String, List<String>>, private val text: String) {
+class Response(val url: String, val code: Int, private val head: Map<String, List<String>>, private val text: String, internal val raw: ByteArray? = null) {
     fun body() = text
+    internal val newCookies: Map<String, String> get() = head.entries.filter { (it.key as String?).equals("Set-Cookie", true) }.flatMap { it.value }.associate { it.substringBefore("=").trim() to it.substringBefore(";").substringAfter("=", "").trim() }.filterValues { it.isNotEmpty() }
     internal val headers: Map<String, String> get() = head.entries.filter { it.key as String? != null && it.value.isNotEmpty() }.associate { it.key to it.value.last() }
     fun header(name: String): String? = head.entries.firstOrNull { it.key.equals(name, true) }?.value?.lastOrNull()
 }
@@ -86,12 +90,21 @@ object Http {
     fun cookie(url: String, name: String): String? = cookies(url).firstOrNull { it.name == name }?.value
     fun clearCookies(url: String) { cookies(url).forEach { c -> runCatching { cookies.cookieStore.remove(uri(url), c) } } }
     fun clearAllCookies() { cookies.cookieStore.removeAll() }
-    fun setCookies(url: String, list: String) {
-        for (p in list.split(";")) {
-            val name = p.substringBefore("=").trim()
-            if (name.isEmpty() || '=' !in p) continue
-            runCatching { cookies.cookieStore.add(uri(url), HttpCookie(name, p.substringAfter("=").trim()).apply { path = "/"; version = 0 }) }
-        }
+    fun setCookies(url: String, list: String) = pairs(list).forEach { (name, value) ->
+        cookies(url).filter { it.name == name }.forEach { c -> runCatching { cookies.cookieStore.remove(uri(url), c) } }
+        runCatching { cookies.cookieStore.add(uri(url), HttpCookie(name, value).apply { path = "/"; version = 0 }) }
+    }
+    private fun pairs(list: String): Map<String, String> = list.split(";").filter { '=' in it }.associate { it.substringBefore("=").trim() to it.substringAfter("=").trim() }.filterKeys { it.isNotEmpty() }
+
+    /** 书源脚本读写 cookie 时按整个网站算：在 www 上登录的，写 "example.com" 也要读得到 */
+    private fun hosts(url: String): List<URI> = uri(url).let { u -> cookies.cookieStore.urIs.filter { it.host != u.host && Browser.same(it.toString(), u.toString()) } + u }
+    fun siteCookies(url: String): Map<String, String> = runCatching { hosts(url).flatMap { cookies.cookieStore.get(it) + cookies.cookieStore.get(URI("https://${it.host}/")) }.associate { it.name to it.value } }.getOrDefault(emptyMap())
+    fun clearSiteCookies(url: String, names: Set<String>? = null) { runCatching { for (u in hosts(url)) for (c in cookies.cookieStore.get(u) + cookies.cookieStore.get(URI("https://${u.host}/"))) if (names == null || c.name in names) cookies.cookieStore.remove(u, c) } }
+    fun setSiteCookies(url: String, list: String) {
+        val p = pairs(list)
+        clearSiteCookies(url, p.keys)
+        val site = Browser.site(uri(url).toString())
+        for ((name, value) in p) runCatching { cookies.cookieStore.add(uri(url), HttpCookie(name, value).apply { path = "/"; version = 0; if (site.any { it.isLetter() } && '.' in site) domain = ".$site" }) }
     }
     private fun uri(url: String) = URI(url.substringBefore(",").trim().let { if (it.startsWith("http", true)) it else "http://$it" })
 
@@ -114,8 +127,10 @@ object Http {
                 c.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9")
                 val own = if (locked) emptyList() else cookies.get(uri, emptyMap())["Cookie"].orEmpty()
                 val set = r.headers.entries.firstOrNull { it.key.equals("Cookie", true) }?.value
-                for ((k, v) in r.headers) if (!k.equals("Cookie", true) && !k.equals("Accept-Encoding", true) && !k.equals("proxy", true) && !k.equals("Host", true)) c.setRequestProperty(k, v)
-                (own + listOfNotNull(set)).filter { it.isNotBlank() }.let { if (it.isNotEmpty()) c.setRequestProperty("Cookie", it.joinToString("; ")) }
+                // 跳到别的网站时不能把登录凭据也带过去
+                val away = !Browser.same(url, r.url)
+                for ((k, v) in r.headers) if (!(away && k.equals("Authorization", true)) && !k.equals("Cookie", true) && !k.equals("Accept-Encoding", true) && !k.equals("proxy", true) && !k.equals("Host", true)) c.setRequestProperty(k, v)
+                pairs((own + listOfNotNull(set.takeIf { !away })).joinToString(";")).let { if (it.isNotEmpty()) c.setRequestProperty("Cookie", it.entries.joinToString("; ") { (k, v) -> "$k=$v" }) }
                 if (method == "POST") {
                     c.doOutput = true
                     if (r.headers.keys.none { it.equals("Content-Type", true) }) c.setRequestProperty("Content-Type", r.contentType() ?: "application/x-www-form-urlencoded")
@@ -139,7 +154,7 @@ object Http {
                     if (code == 403 || code == 503 || code == 429) if (c.getHeaderField("cf-mitigated") == "challenge" || Browser.challenge(String(bytes, Charsets.UTF_8))) throw VerifyException(url)
                     throw HttpException(code)
                 }
-                return Response(url, code, head, decode(bytes, c.contentType, r.charset))
+                return if (r.binary) Response(url, code, head, "", bytes) else Response(url, code, head, decode(bytes, c.contentType, r.charset))
             } finally { c.disconnect() }
         }
         throw IOException("网站重定向次数太多")

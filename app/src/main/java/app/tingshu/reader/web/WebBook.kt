@@ -74,7 +74,7 @@ class WebBook(meta: BookMeta, chapters: List<Chapter>, private val dir: File) : 
     fun refresh(sources: SourceStore): Pair<WebResult, WebInfo> {
         val s = BookSource(web.getJSONObject("source")).let { sources.get(it.key) ?: it }
         val u = web.getString("bookUrl")
-        return WebResult(meta.title, meta.author, u, "", "", "", s, vars) to client.info(u, meta.title, meta.author, "", vars)
+        return WebResult(meta.title, meta.author, u, "", "", "", s, vars) to SourceClient(s).info(u, meta.title, meta.author, "", vars)
     }
 
     companion object {

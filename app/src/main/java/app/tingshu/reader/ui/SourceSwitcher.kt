@@ -25,7 +25,7 @@ class SourceSwitcher(private val a: Activity, private val book: WebBook, private
     fun open() {
         val view = a.layoutInflater.inflate(R.layout.dialog_switch, null)
         status = view.findViewById(R.id.status)
-        view.findViewById<ListView>(R.id.choices).apply { adapter = this@SourceSwitcher.adapter; setOnItemClickListener { _, _, i, _ -> if (i > 0) switchTo(found[i - 1]) } }
+        view.findViewById<ListView>(R.id.choices).apply { adapter = this@SourceSwitcher.adapter; setOnItemClickListener { _, _, i, _ -> if (i > 0) switchTo(found[i - 1]) else if (form) a.startActivity(LoginActivity.intent(a, book.source)) } }
         val d = AlertDialog.Builder(a).setTitle("换源").setView(view).setPositiveButton("关闭", null).setNegativeButton("重新找", null)
             .setNeutralButton("打开原网站") { _, _ -> a.startActivity(BrowserActivity.intent(a, book.url(place().first) ?: book.bookUrl, book.source)) }
             .setOnDismissListener { close() }.show()
@@ -65,6 +65,7 @@ class SourceSwitcher(private val a: Activity, private val book: WebBook, private
 
     fun close() { search?.cancel(); save(); io.shutdownNow() }
 
+    private val form = book.source.hasForm
     private val adapter = object : BaseAdapter() {
         override fun getCount() = found.size + 1
         override fun getItem(i: Int) = i
@@ -73,7 +74,7 @@ class SourceSwitcher(private val a: Activity, private val book: WebBook, private
             val view = v ?: a.layoutInflater.inflate(R.layout.item_switch, parent, false)
             val r = found.getOrNull(i - 1)
             view.findViewById<TextView>(R.id.name).text = r?.source?.name ?: book.sourceName
-            view.findViewById<TextView>(R.id.latest).text = if (r == null) "共 ${book.chapters.size} 章 · ${book.chapters.last().title}" else listOfNotNull(if (r.author.isEmpty()) "作者不详" else null, if (r.latest.isEmpty()) "没有最新章节信息" else "最新：${r.latest}").joinToString(" · ")
+            view.findViewById<TextView>(R.id.latest).text = if (r == null) (if (form) "点这里登录或设置 · " else "") + "共 ${book.chapters.size} 章 · ${book.chapters.last().title}" else listOfNotNull(if (r.author.isEmpty()) "作者不详" else null, if (r.latest.isEmpty()) "没有最新章节信息" else "最新：${r.latest}").joinToString(" · ")
             view.findViewById<View>(R.id.current).visibility = if (r == null) View.VISIBLE else View.GONE
             return view
         }
@@ -112,5 +113,6 @@ class SourceSwitcher(private val a: Activity, private val book: WebBook, private
 fun Activity.sourceFailed(e: Throwable, s: BookSource, title: String, hint: String) {
     val b = AlertDialog.Builder(this).setTitle(title).setMessage(((e as? RuleException)?.message ?: (e as? app.tingshu.reader.data.ImportException)?.message ?: "网站没有响应") + "。" + (if (e is VerifyException) "可以打开网站自己完成，再回来重试。" else hint)).setPositiveButton("知道了", null)
     if (e is VerifyException) b.setNeutralButton("打开网站") { _, _ -> startActivity(BrowserActivity.intent(this, e.url, s)) }
+    else if (s.hasForm) b.setNeutralButton("登录/设置") { _, _ -> startActivity(LoginActivity.intent(this, s)) }
     b.show()
 }

@@ -16,15 +16,15 @@ import android.widget.Toast
 
 class Bars(val top: Int, val bottom: Int, val side: Int)
 
-/** 内容铺到状态栏和导航栏下面，由各界面自己留白。 */
-fun Activity.edgeToEdge(onBars: (Bars) -> Unit) {
+/** 内容铺到状态栏和导航栏下面，由各界面自己留白。[keyboard] 时键盘弹出的高度也算在底部 */
+fun Activity.edgeToEdge(keyboard: Boolean = false, onBars: (Bars) -> Unit) {
     window.statusBarColor = Color.TRANSPARENT
     window.navigationBarColor = Color.TRANSPARENT
     if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
     if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false)
     findViewById<View>(android.R.id.content).setOnApplyWindowInsetsListener { _, i ->
         if (Build.VERSION.SDK_INT >= 30) {
-            val b = i.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            val b = i.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or (if (keyboard) WindowInsets.Type.ime() else 0))
             onBars(Bars(b.top, b.bottom, maxOf(b.left, b.right)))
         } else @Suppress("DEPRECATION") onBars(Bars(i.systemWindowInsetTop, i.systemWindowInsetBottom, maxOf(i.systemWindowInsetLeft, i.systemWindowInsetRight)))
         i

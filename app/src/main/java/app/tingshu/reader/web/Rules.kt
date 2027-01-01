@@ -11,6 +11,8 @@ import java.net.URI
 import java.net.URL
 
 open class RuleException(message: String) : Exception(message)
+/** 书源脚本自己抛出的话，写给用户看的 */
+class ScriptMessage(message: String) : RuleException(message)
 
 /** 正则列表规则匹配出的一项，字段规则用 $1、$2 取各组 */
 class Groups(val values: List<String>)

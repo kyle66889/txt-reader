@@ -4,7 +4,7 @@ A minimal Android reader for Chinese TXT novels, built around listening, with th
 
 ## Download
 
-**[Download the APK (v1.6)](https://github.com/kyle66889/txt-reader/raw/main/apk/txt-tingshu-1.6.apk)**
+**[Download the APK (v1.7)](https://github.com/kyle66889/txt-reader/raw/main/apk/txt-tingshu-1.7.apk)**
 
 Requires Android 8.0 or later. Installing over an older version keeps your books and progress. The first time you install it, Android asks you to allow your browser or file manager to install unknown apps.
 
@@ -32,7 +32,7 @@ To use an offline voice, open the listening panel, tap **引擎** (Engine), choo
 
 To search online, tap the magnifier on the shelf, then **管理书源** (Manage sources) and **导入** (Import). Paste a link or JSON text, or pick a JSON file. With a large collection, run **检测** (Check) once and delete the unreachable sources, because they slow down every search. Long-press a web book on the shelf to update its chapter list or download chapters.
 
-Some websites want you to log in or pass a human check. When a search finds such sources, tap the line above the results to open the website in the app. Log in to your own account or finish the check yourself, then tap **完成** (Done). You can also long-press a source in the manager, or use **打开原网站** (Open website) in the switch-source window.
+Some websites want you to log in or pass a human check. When a search finds such sources, tap the line above the results to open the website in the app. Log in to your own account or finish the check yourself, then tap **完成** (Done). Some sources bring their own login or settings form instead. Tap **登录/设置** next to the source in the manager (filter by **可以登录** to list them all), or the current source in the switch-source window. You can also long-press a source in the manager, or use **打开原网站** (Open website) in the switch-source window.
 
 If there is no sound with the system engine, or Chinese is not read, search for "Text-to-speech" in the system settings, choose an engine and install its Chinese voice data. A downloaded voice is more reliable overnight than an online one.
 
@@ -42,9 +42,9 @@ If the phone stops reading in the background, set the app's battery usage to **U
 
 **The app does not include or recommend any book sources.** You choose what to import, and you are responsible for having the right to read it.
 
-Supported: default (JSOUP), CSS, XPath, JSONPath and regex rules, JavaScript rules, `@put`/`@get`, `##` replacement, GET and POST searches, GBK sites, multi-page chapter lists and chapters, pages that need a browser (`webView`, `webJs`, `sourceRegex`), AES/DES/3DES, digest and HMAC functions, and a fixed list of harmless Java classes for `JavaImporter`.
+Supported: default (JSOUP), CSS, XPath, JSONPath and regex rules, JavaScript rules, `@put`/`@get`, `##` replacement, GET and POST searches, GBK sites, multi-page chapter lists and chapters, pages that need a browser (`webView`, `webJs`, `sourceRegex`), AES/DES/3DES, digest and HMAC functions, login and settings forms (`loginUi`, `loginUrl`, `loginCheckJs`), and a fixed list of harmless Java classes for `JavaImporter`.
 
-Not supported: sources that log in through their own form (`loginUi`) or ask for a typed captcha, RSA functions, single sources over 500,000 characters, and audio or comic sources. The app does not get around logins, human checks or paid chapters. Source scripts run in a sandbox with no access to files or other Java classes, and with a time limit.
+Not supported: typed captchas that appear in the middle of a search rather than in the login form, RSA functions, single sources over 500,000 characters, and audio or comic sources. The app does not get around logins, human checks or paid chapters. Source scripts run in a sandbox with no access to files or other Java classes, and with a time limit.
 
 ## Build
 
@@ -69,11 +69,11 @@ To sign releases with your own key, create `keystore.properties` in the project 
 | `tts/` | Foreground read-aloud service and its state |
 | `voice/` | Offline voices: download and install, and a standard Android TTS engine built on sherpa-onnx |
 | `web/` | Book sources: rule engine, script sandbox, source storage and checking, web books |
-| `ui/` | Bookshelf, reader, search, source manager, pagination and page turning |
+| `ui/` | Bookshelf, reader, search, source manager, login forms, pagination and page turning |
 
 ## Privacy
 
-The app uses the internet to download an offline voice when you ask it to, and to contact the websites of the book sources you imported when you search, check sources, or read and listen to web books. Those websites see your search words and IP address. Many of them use unencrypted HTTP. If you log in to a website inside the app, its cookies are kept on the phone. Only the source you opened the website for can use them, and other imported sources cannot. Scripts in that source can read them, so log in only for sources you trust. Login data is left out of Android's backup. To log out everywhere, long-press a source in the manager and choose **退出所有网站的登录**. Books and reading progress stay on the phone, apart from Android's own backup if you have it turned on.
+The app uses the internet to download an offline voice when you ask it to, and to contact the websites of the book sources you imported when you search, check sources, or read and listen to web books. Those websites see your search words and IP address. Many of them use unencrypted HTTP. If you log in to a website inside the app, its cookies are kept on the phone. Only the source you opened the website for can use them, and other imported sources cannot. Scripts in that source can read them, so log in only for sources you trust. What you type into a source's login form is handed to that source's script, which was written by whoever made the source. Use a password you don't use anywhere else. The form's contents are encrypted with a key held by the Android Keystore, other sources cannot read them, and they are erased when you delete the source or import different rules for it. Login data is left out of Android's backup. To log out everywhere, long-press a source in the manager and choose **退出所有网站的登录**. Books and reading progress stay on the phone, apart from Android's own backup if you have it turned on.
 
 ## Offline voice credits
 
@@ -89,6 +89,7 @@ Web pages are parsed with [jsoup](https://jsoup.org) (MIT). Source scripts run o
 
 ## Changelog
 
+- **1.7**: Supports book sources with their own login or settings form, including image captchas and saved logins.
 - **1.6**: Switching source no longer needs a new search each time, slow sources hold up searches less, and searches can be stopped. Fixes a duplicate book after updating the chapter list of a switched book, a possible crash when switching while listening, and cut-off foreign author names.
 - **1.5**: Clearer search results, switching source while reading, and support for many more book sources: browser pages, manual login or verification, and encryption functions.
 - **1.4**: Online search with imported Legado-format book sources, and a source manager with duplicate detection and one-tap checking.

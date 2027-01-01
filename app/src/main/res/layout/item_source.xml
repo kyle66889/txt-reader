@@ -1,8 +1,9 @@
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:minHeight="60dp" android:paddingStart="14dp" android:paddingEnd="20dp">
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:minHeight="60dp" android:paddingStart="14dp" android:paddingEnd="12dp">
     <CheckBox android:id="@+id/check" android:layout_width="wrap_content" android:layout_height="wrap_content" android:clickable="false" android:focusable="false" />
     <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="8dp" android:layout_weight="1" android:orientation="vertical">
         <TextView android:id="@+id/name" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:textColor="@color/ink" android:textSize="16sp" />
         <TextView android:id="@+id/url" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:ellipsize="end" android:maxLines="1" android:textColor="@color/dim" android:textSize="12sp" />
     </LinearLayout>
-    <TextView android:id="@+id/state" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="10dp" android:textSize="13sp" />
+    <TextView android:id="@+id/state" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="10dp" android:layout_marginEnd="8dp" android:textSize="13sp" />
+    <TextView android:id="@+id/login" android:layout_width="wrap_content" android:layout_height="48dp" android:background="?android:selectableItemBackgroundBorderless" android:focusable="false" android:gravity="center" android:paddingStart="8dp" android:paddingEnd="8dp" android:text="登录/设置" android:textColor="@color/brand" android:textSize="13sp" android:visibility="gone" />
 </LinearLayout>

@@ -13,19 +13,24 @@ import java.util.concurrent.atomic.AtomicInteger
 /** 书源的检测结果 */
 enum class SourceState(val label: String) { UNKNOWN("未检测"), OK("正常"), EMPTY("搜不到书"), DEAD("打不开") }
 
-class SourceRow(val key: String, val name: String, val group: String, val url: String, val state: SourceState, val note: String)
+class SourceRow(val key: String, val name: String, val group: String, val url: String, val state: SourceState, val note: String, val form: Boolean = false)
 
 /** 用户导入的书源。应用本身不带任何书源 */
-class SourceStore private constructor(context: Context) : SQLiteOpenHelper(context, "sources.db", null, 2) {
+class SourceStore private constructor(context: Context) : SQLiteOpenHelper(context, "sources.db", null, 3) {
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE source (key TEXT PRIMARY KEY, print TEXT, name TEXT, grp TEXT, url TEXT, updated INTEGER, state INTEGER DEFAULT 0, note TEXT DEFAULT '', json TEXT, fails INTEGER DEFAULT 0, ms INTEGER DEFAULT 0)")
+        db.execSQL("CREATE TABLE source (key TEXT PRIMARY KEY, print TEXT, name TEXT, grp TEXT, url TEXT, updated INTEGER, state INTEGER DEFAULT 0, note TEXT DEFAULT '', json TEXT, fails INTEGER DEFAULT 0, ms INTEGER DEFAULT 0, form INTEGER DEFAULT 0)")
         db.execSQL("CREATE INDEX print ON source(print)")
     }
     override fun onUpgrade(db: SQLiteDatabase, a: Int, b: Int) {
         if (a < 2) for (c in listOf("fails", "ms")) db.execSQL("ALTER TABLE source ADD COLUMN $c INTEGER DEFAULT 0")
+        if (a < 3) {
+            db.execSQL("ALTER TABLE source ADD COLUMN form INTEGER DEFAULT 0")
+            val keys = db.rawQuery("SELECT key, json FROM source WHERE json LIKE '%\"loginUi\"%' AND json NOT LIKE '%\"loginUi\":\"\"%'", null).use { c -> ArrayList<String>().also { while (c.moveToNext()) if (runCatching { BookSource(JSONObject(c.getString(1))).hasForm }.getOrDefault(false)) it.add(c.getString(0)) } }
+            keys.forEach { db.execSQL("UPDATE source SET form = 1 WHERE key = ?", arrayOf(it)) }
+        }
     }
 
-    class Imported(val added: Int, val updated: Int, val duplicates: Int, val skipped: Map<String, Int>)
+    class Imported(val added: Int, val updated: Int, val duplicates: Int, val skipped: Map<String, Int>, /** 规则换了，要重新登录的 */ val relogin: Int = 0)
 
     /** 网址相同，或同一网站、同样规则的，都算重复，不再添加；只有对方更新时间更晚时才用新规则替换旧的 */
     @Synchronized fun import(list: List<BookSource>): Imported {
@@ -45,7 +50,7 @@ class SourceStore private constructor(context: Context) : SQLiteOpenHelper(conte
                 val old = have[s.key]
                 if (old != null && s.updated <= old || old == null && s.fingerprint in prints) { same++; continue }
                 db.insertWithOnConflict("source", null, ContentValues().apply {
-                    put("key", s.key); put("print", s.fingerprint); put("name", s.name); put("grp", s.group); put("url", s.url); put("updated", s.updated); put("json", json)
+                    put("key", s.key); put("print", s.fingerprint); put("name", s.name); put("grp", s.group); put("url", s.url); put("updated", s.updated); put("json", json); put("form", if (s.hasForm) 1 else 0)
                 }, SQLiteDatabase.CONFLICT_REPLACE)
                 // 同一批里重复的，留下最新的一份，仍然算重复
                 if (old == null) added.add(s.key) else if (s.key in added || !updated.add(s.key)) same++
@@ -53,11 +58,13 @@ class SourceStore private constructor(context: Context) : SQLiteOpenHelper(conte
             }
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
-        return Imported(added.size, updated.size, same, skipped)
+        // 新规则的脚本可能是别人写的，不能直接拿到以前填的账号密码
+        val relogin = (added + updated).map { SourceData.of(it) }.filter { it[SourceData.ACCOUNT] != null || it[SourceData.HEADER] != null }.onEach { it[SourceData.ACCOUNT] = null; it[SourceData.HEADER] = null }
+        return Imported(added.size, updated.size, same, skipped, relogin.size)
     }
 
-    fun list(): List<SourceRow> = readableDatabase.rawQuery("SELECT key, name, grp, url, state, note FROM source ORDER BY rowid", null).use { c ->
-        ArrayList<SourceRow>().also { while (c.moveToNext()) it.add(SourceRow(c.getString(0), c.getString(1), c.getString(2), c.getString(3), SourceState.entries[c.getInt(4)], c.getString(5).orEmpty())) }
+    fun list(): List<SourceRow> = readableDatabase.rawQuery("SELECT key, name, grp, url, state, note, form FROM source ORDER BY rowid", null).use { c ->
+        ArrayList<SourceRow>().also { while (c.moveToNext()) it.add(SourceRow(c.getString(0), c.getString(1), c.getString(2), c.getString(3), SourceState.entries[c.getInt(4)], c.getString(5).orEmpty(), c.getInt(6) == 1)) }
     }
 
     fun get(key: String): BookSource? = readableDatabase.rawQuery("SELECT json FROM source WHERE key = ?", arrayOf(key)).use { if (it.moveToFirst()) BookSource(JSONObject(it.getString(0))) else null }
@@ -75,7 +82,7 @@ class SourceStore private constructor(context: Context) : SQLiteOpenHelper(conte
         val db = writableDatabase
         db.beginTransaction()
         try {
-            for ((k, t) in times) if (t < 0) db.execSQL("UPDATE source SET fails = fails + 1 WHERE key = ?", arrayOf(k)) else db.execSQL("UPDATE source SET fails = 0, ms = ? WHERE key = ?", arrayOf(t.coerceAtLeast(1), k))
+            for ((k, t) in times) if (t < 0) db.execSQL("UPDATE source SET fails = fails + 1 WHERE key = ?", arrayOf(k)) else db.execSQL("UPDATE source SET fails = 0, ms = ? WHERE key = ?", arrayOf<Any>(t.coerceAtLeast(1), k))
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
     }
@@ -84,6 +91,7 @@ class SourceStore private constructor(context: Context) : SQLiteOpenHelper(conte
         val db = writableDatabase
         db.beginTransaction()
         try { keys.forEach { db.delete("source", "key = ?", arrayOf(it)) }; db.setTransactionSuccessful() } finally { db.endTransaction() }
+        keys.forEach { SourceData.of(it)[SourceData.ACCOUNT] = null } // 书架上的书还要用登录状态，只删账号密码
     }
 
     @Synchronized private fun mark(results: Map<String, Pair<SourceState, String>>) {
