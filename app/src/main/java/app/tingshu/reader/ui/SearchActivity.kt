@@ -50,14 +50,8 @@ class SearchActivity : Activity() {
         setDarkBars(resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
         findViewById<View>(R.id.back).setOnClickListener { finish() }
         kind = Kind.entries.getOrElse(intent.getIntExtra("kind", 0)) { Kind.NOVEL }
-        for ((i, k) in Kind.entries.withIndex()) findViewById<LinearLayout>(R.id.kinds).addView(TextView(this).apply {
-            text = k.label; textSize = 14f; gravity = android.view.Gravity.CENTER
-            val dp = resources.displayMetrics.density
-            setPadding((16 * dp).toInt(), 0, (16 * dp).toInt(), 0)
-            setOnClickListener { if (kind != k) { kind = k; dress(); again() } }
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, (32 * resources.displayMetrics.density).toInt()).apply { if (i > 0) marginStart = (8 * resources.displayMetrics.density).toInt() })
         dress()
-        findViewById<View>(R.id.sources).setOnClickListener { startActivity(Intent(this, SourcesActivity::class.java)) }
+        findViewById<View>(R.id.sources).setOnClickListener { startActivity(SourcesActivity.intent(this, kind)) }
         findViewById<View>(R.id.library).setOnClickListener { startActivity(LibraryActivity.intent(this, findViewById<EditText>(R.id.query).text.toString().trim())) }
         findViewById<View>(R.id.go).setOnClickListener { searching?.takeIf { !it.finished }?.stop() ?: search() }
         findViewById<View>(R.id.status).setOnClickListener { unlock() }
@@ -69,28 +63,16 @@ class SearchActivity : Activity() {
     override fun onDestroy() { searching?.cancel(); main.removeCallbacksAndMessages(null); io.shutdownNow(); super.onDestroy() }
 
     private fun dress() {
-        val kinds = findViewById<LinearLayout>(R.id.kinds)
-        Kind.entries.forEachIndexed { i, k -> (kinds.getChildAt(i) as TextView).apply {
-            isSelected = k == kind
-            setTextColor(if (isSelected) android.graphics.Color.WHITE else getColor(R.color.ink)); setBackgroundResource(if (isSelected) R.drawable.btn_primary else R.drawable.btn_secondary)
-        } }
+        findViewById<TextView>(R.id.sources).text = "${kind.sources} ›"
         findViewById<View>(R.id.library).visibility = if (kind == Kind.NOVEL) View.VISIBLE else View.GONE
         findViewById<EditText>(R.id.query).hint = when (kind) { Kind.NOVEL -> "书名或作者"; Kind.COMIC -> "漫画名"; Kind.AUDIO -> "有声书名或主播" }
-    }
-
-    /** 换了类型：搜过的词接着在新类型里搜 */
-    private fun again() {
-        searching?.cancel(); searching = null
-        hits.clear(); byName.clear(); shown = emptyList(); rest = emptyList(); word = ""; findViewById<TextView>(R.id.go).text = "搜索"
-        adapter.notifyDataSetChanged()
-        if (findViewById<EditText>(R.id.query).text.isNotBlank() && SourceStore.get(this).searchable(kind).isNotEmpty()) search() else idle()
     }
 
     private fun status(s: String) { findViewById<TextView>(R.id.status).text = s }
 
     private fun idle() {
         val n = SourceStore.get(this).searchable(kind).size
-        status(if (n == 0) "还没有${if (kind == Kind.NOVEL) "" else kind.label + "的"}书源，先点“管理书源”导入" else "可用书源 $n 个")
+        status(if (n == 0) "还没有${kind.sources}，点右边导入" else "可用书源 $n 个")
     }
 
     private fun search() {
@@ -99,7 +81,7 @@ class SearchActivity : Activity() {
         if (key.isEmpty()) return
         val store = SourceStore.get(this)
         val sources = store.searchable(kind)
-        if (sources.isEmpty()) { startActivity(Intent(this, SourcesActivity::class.java)); return }
+        if (sources.isEmpty()) { startActivity(SourcesActivity.intent(this, kind)); return }
         getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(q.windowToken, 0)
         q.clearFocus()
         searching?.cancel()

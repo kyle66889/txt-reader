@@ -14,6 +14,8 @@ import java.security.MessageDigest
 /** 书架、搜索都按类型分开。[code] 是书源里 bookSourceType 的值 */
 enum class Kind(val code: Int, val label: String, val unit: String, val verb: String) {
     NOVEL(0, "小说", "章", "看"), COMIC(2, "漫画", "话", "看"), AUDIO(1, "有声书", "集", "听");
+    /** 这一类书源的叫法 */
+    val sources get() = if (this == AUDIO) "有声书源" else label + "书源"
     companion object { fun of(code: Int) = entries.firstOrNull { it.code == code } }
 }
 
@@ -24,7 +26,7 @@ class BookSource(val json: JSONObject) {
     val group: String = json.optString("bookSourceGroup").trim().let { if (it == "null") "" else it }
     val updated: Long = json.optLong("lastUpdateTime")
     val searchUrl: String = json.optString("searchUrl").trim().let { if (it == "null") "" else it }
-    val kind: Kind? = Kind.of(json.optInt("bookSourceType"))
+    val kind: Kind? = Kind.of(json.optInt("bookSourceType")).let { if (it == Kind.NOVEL && sounds()) Kind.AUDIO else it }
     val base: String get() = url.substringBefore("#").trim()
 
     /** 网址相同就是同一个书源 */
@@ -37,6 +39,23 @@ class BookSource(val json: JSONObject) {
     fun rules(part: String): Map<String, String> {
         val o = json.opt(part).let { v -> v as? JSONObject ?: (v as? String)?.let { runCatching { JSONObject(it) }.getOrNull() } } ?: return emptyMap()
         return o.keys().asSequence().filter { !o.isNull(it) }.associateWith { o.optString(it) }.filterValues { it.isNotBlank() }
+    }
+
+    /** 有些网站整理的有声书源丢了类型，都写成小说。从分组和正文规则认出来 */
+    private fun sounds() = GROUP_AUDIO.containsMatchIn(json.optString("bookSourceGroup")) || RULE_AUDIO.containsMatchIn(rules("ruleContent")["content"].orEmpty())
+
+    /**
+     * 正文规则。旧版（2.0）写法：$ 开头是要用浏览器打开再取，$$ 开头是抓取网页加载的文件，
+     * 后面可以跟 @operate: 加要在网页里运行的脚本。$. 和 $[ 开头的是普通 JSONPath
+     */
+    val content: Map<String, String> by lazy {
+        val r = rules("ruleContent"); val c = r["content"]?.trim().orEmpty()
+        when {
+            c.startsWith("$$") -> { val p = c.drop(2).split("@operate:", limit = 2)
+                r + mapOf("content" to "", "sourceRegex" to Regex.escape(p[0].trim())) + (p.getOrNull(1)?.let { mapOf("webJs" to it) } ?: emptyMap()) }
+            c.startsWith("$") && !c.startsWith("$.") && !c.startsWith("$[") -> r + mapOf("content" to c.drop(1), BROWSER to "1")
+            else -> r
+        }
     }
 
     fun string(k: String): String? = if (json.isNull(k)) null else json.optString(k).takeIf { it.isNotBlank() }
@@ -57,6 +76,9 @@ class BookSource(val json: JSONObject) {
     }
 
     companion object {
+        const val BROWSER = "browser"
+        private val GROUP_AUDIO = Regex("有声|听书|音频")
+        private val RULE_AUDIO = Regex("jp_audio|\\b(?:audio|source)(?:\\.\\d+)?@src|\\.(?:mp3|m4a)\\b", RegexOption.IGNORE_CASE)
         fun normalize(u: String) = u.trim().trimEnd('/').lowercase().replace(Regex("^https?://"), "").removePrefix("www.").replace("/#", "#")
 
         /** 解析导入内容：单个书源、书源数组，或 {"sourceUrls":[…]}（通过 [fetch] 继续下载） */
@@ -175,6 +197,7 @@ class SourceClient internal constructor(val source: BookSource, private val time
             val name = Tidy.name(clean(x.string(rule["name"])))
             if (name.isEmpty() || name.length > 60) return@mapNotNull null
             fun soft(k: String) = runCatching { clean(x.string(rule[k])) }.getOrDefault("") // 次要信息取不到不影响使用
+            rule.forEach { (k, v) -> if (k != "bookList" && PUT.containsMatchIn(v)) soft(k) }
             WebResult(name, Tidy.author(soft("author")), x.url(rule["bookUrl"]).ifEmpty { r.url }, Tidy.intro(soft("intro"), name), Tidy.latest(soft("lastChapter")), Tidy.kind(soft("kind")), source, own, cover(x, rule))
         }
         if (found.isEmpty()) {
@@ -201,6 +224,8 @@ class SourceClient internal constructor(val source: BookSource, private val time
         var x = Rules(r.body(), r.url, sc)
         rule["init"]?.let { init -> x.list(init).firstOrNull()?.let { x = x.on(it) } }
         fun soft(k: String) = runCatching { clean(x.string(rule[k])) }.getOrDefault("")
+        // 有的书源把后面要用的编号存在字数、分类这些我们不显示的规则里
+        rule.forEach { (k, v) -> if (k != "init" && k != "tocUrl" && PUT.containsMatchIn(v)) soft(k) }
         val n = name.ifEmpty { soft("name") }
         val toc = rule["tocUrl"]?.let { x.url(it) }.orEmpty().ifEmpty { bookUrl }
         val chapters = toc(if (toc == bookUrl || toc == r.url) r else load(toc), vars, book + ("tocUrl" to toc))
@@ -253,7 +278,7 @@ class SourceClient internal constructor(val source: BookSource, private val time
     fun picture(url: String, cover: Boolean = false): ByteArray {
         val r = Request.parse(url, headers).also { it.binary = true }
         val b = send(Request(r.url, r.method, if (r.headers.keys.any { it.equals("Referer", true) }) r.headers else r.headers + ("Referer" to source.base), r.body, r.charset).also { it.binary = true }).raw ?: ByteArray(0)
-        val code = (if (cover) source.string("coverDecodeJs") else source.rules("ruleContent")["imageDecode"]) ?: return b
+        val code = (if (cover) source.string("coverDecodeJs") else source.content["imageDecode"]) ?: return b
         return Rules("", r.url, scope(extra = mapOf("src" to url))).js(code, b) as? ByteArray ?: b
     }
 
@@ -277,7 +302,7 @@ class SourceClient internal constructor(val source: BookSource, private val time
     }
 
     private fun read(book: Map<String, Any?>, vars: Map<String, String>, c: WebChapter, next: String?, tidy: (String, Response) -> String): String {
-        val rule = source.rules("ruleContent")
+        val rule = source.content
         val chapter = mapOf("title" to c.title, "url" to c.url, "index" to (book["durChapterIndex"] ?: 0), "isVip" to c.vip, "bookUrl" to book["bookUrl"])
         val webJs = rule["webJs"]
         val media = rule["sourceRegex"]?.let { runCatching { Regex(it) }.getOrNull() }
@@ -289,7 +314,7 @@ class SourceClient internal constructor(val source: BookSource, private val time
         var pages = 0
         while (url != null && pages++ < 60) {
             if (!seen.add(url)) { url = queue.removeFirstOrNull(); continue }
-            val r = if (webJs == null && media == null) load(url) else Request.parse(url, headers).let { q -> browse(Request(q.url, q.method, q.headers, q.body, q.charset, true, webJs ?: q.js), media) }
+            val r = if (webJs == null && media == null && BookSource.BROWSER !in rule) load(url) else Request.parse(url, headers).let { q -> browse(Request(q.url, q.method, q.headers, q.body, q.charset, true, webJs ?: q.js), media) }
             val sc = scope(v, mapOf("src" to r.body(), "book" to book, "chapter" to chapter, "title" to c.title, "nextChapterUrl" to next))
             val x = Rules(r.body(), r.url, sc)
             if (out.isNotEmpty()) out.append('\n')
@@ -306,7 +331,7 @@ class SourceClient internal constructor(val source: BookSource, private val time
     private fun yes(s: String) = s.trim().let { it.isNotEmpty() && it != "0" && it != "null" && !it.equals("false", true) && it != "否" }
     private fun clean(s: String) = WebText.plain(s).trim().let { if (it == "null") "" else it }
 
-    private companion object { val PAGES = Regex("<([^<>]*,[^<>]*)>") }
+    private companion object { val PUT = Regex("@put:|\\bjava\\.put\\("); val PAGES = Regex("<([^<>]*,[^<>]*)>") }
 }
 
 object WebText {

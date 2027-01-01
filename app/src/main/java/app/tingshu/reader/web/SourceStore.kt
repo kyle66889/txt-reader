@@ -32,7 +32,7 @@ class SourceStore private constructor(context: Context) : SQLiteOpenHelper(conte
         }
     }
 
-    class Imported(val added: Int, val updated: Int, val duplicates: Int, val skipped: Map<String, Int>, /** 规则换了，要重新登录的 */ val relogin: Int = 0)
+    class Imported(val added: Int, val updated: Int, val duplicates: Int, val skipped: Map<String, Int>, /** 规则换了，要重新登录的 */ val relogin: Int = 0, /** 新增的各有多少 */ val kinds: Map<Kind, Int> = emptyMap())
 
     /** 网址相同，或同一网站、同样规则的，都算重复，不再添加；只有对方更新时间更晚时才用新规则替换旧的 */
     @Synchronized fun import(list: List<BookSource>): Imported {
@@ -41,7 +41,7 @@ class SourceStore private constructor(context: Context) : SQLiteOpenHelper(conte
         val prints = HashSet<String>()
         db.rawQuery("SELECT key, updated, print FROM source", null).use { while (it.moveToNext()) { have[it.getString(0)] = it.getLong(1); prints.add(it.getString(2)) } }
         var same = 0
-        val added = HashSet<String>(); val updated = HashSet<String>()
+        val added = HashSet<String>(); val kinds = HashMap<String, Kind>(); val updated = HashSet<String>()
         val skipped = LinkedHashMap<String, Int>()
         db.beginTransaction()
         try {
@@ -50,19 +50,23 @@ class SourceStore private constructor(context: Context) : SQLiteOpenHelper(conte
                 val why = s.unsupported ?: if (json.length > 500_000) "内容太大" else null
                 if (why != null) { skipped[why] = (skipped[why] ?: 0) + 1; continue }
                 val old = have[s.key]
-                if (old != null && s.updated <= old || old == null && s.fingerprint in prints) { same++; continue }
+                if (old != null && s.updated <= old || old == null && s.fingerprint in prints) {
+                    // 旧版把有声书源当成小说收下了
+                    if (old != null) db.execSQL("UPDATE source SET type = ? WHERE key = ? AND type != ?", arrayOf<Any>(s.kind!!.code, s.key, s.kind.code))
+                    same++; continue
+                }
                 db.insertWithOnConflict("source", null, ContentValues().apply {
                     put("key", s.key); put("print", s.fingerprint); put("name", s.name); put("grp", s.group); put("url", s.url); put("updated", s.updated); put("json", json); put("form", if (s.hasForm) 1 else 0); put("type", s.kind!!.code)
                 }, SQLiteDatabase.CONFLICT_REPLACE)
                 // 同一批里重复的，留下最新的一份，仍然算重复
                 if (old == null) added.add(s.key) else if (s.key in added || !updated.add(s.key)) same++
-                have[s.key] = s.updated; prints.add(s.fingerprint)
+                have[s.key] = s.updated; kinds[s.key] = s.kind!!; prints.add(s.fingerprint)
             }
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
         // 新规则的脚本可能是别人写的，不能直接拿到以前填的账号密码
         val relogin = (added + updated).map { SourceData.of(it) }.filter { it[SourceData.ACCOUNT] != null || it[SourceData.HEADER] != null }.onEach { it[SourceData.ACCOUNT] = null; it[SourceData.HEADER] = null }
-        return Imported(added.size, updated.size, same, skipped, relogin.size)
+        return Imported(added.size, updated.size, same, skipped, relogin.size, added.groupingBy { kinds.getValue(it) }.eachCount())
     }
 
     fun list(): List<SourceRow> = readableDatabase.rawQuery("SELECT key, name, grp, url, state, note, form, type FROM source ORDER BY rowid", null).use { c ->

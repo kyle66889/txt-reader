@@ -285,7 +285,7 @@ class WebTest {
     @Test fun checksAndDeletesDeadSources() {
         mixed()
         val a = Robolectric.buildActivity(SourcesActivity::class.java).setup().get(); settle()
-        assertEquals("书源 5", a.findViewById<TextView>(R.id.title).text)
+        assertEquals("小说书源 5", a.findViewById<TextView>(R.id.title).text)
         a.findViewById<View>(R.id.check).performClick()
         settle { message().contains("正常") }
         assertTrue(message(), message().startsWith("正常 2 个，搜不到书 1 个，打不开/太慢 2 个"))
@@ -298,7 +298,7 @@ class WebTest {
         assertEquals("确认之前不删", 5, sources.list().size)
         press(); settle()
         assertEquals(setOf("好的", "没结果", "说明不是关键词"), sources.list().map { it.name }.toSet())
-        assertEquals("书源 3", a.findViewById<TextView>(R.id.title).text); assertEquals(3, list.adapter.count)
+        assertEquals("小说书源 3", a.findViewById<TextView>(R.id.title).text); assertEquals(3, list.adapter.count)
         shot(a, "21-sources")
     }
 
@@ -333,7 +333,7 @@ class WebTest {
         }
         SourcesActivity::class.java.getDeclaredMethod("pick").apply { isAccessible = true }.invoke(a)
         assertEquals("只列出 JSON", listOf("application/json", "text/json", "application/x-json"), shadowOf(a).nextStartedActivityForResult.intent.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)!!.toList())
-        assertEquals("新增 2 个", once()); assertEquals("新增 0 个\n跳过 2 个重复的", once())
+        assertEquals("新增 2 个小说书源", once()); assertEquals("新增 0 个小说书源\n跳过 2 个重复的", once())
         f.writeText("不是书源"); assertEquals("内容不是书源 JSON", once())
     }
 

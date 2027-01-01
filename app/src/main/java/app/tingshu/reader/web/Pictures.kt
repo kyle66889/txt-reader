@@ -50,6 +50,7 @@ object Pictures {
     }
 
     private fun resolve(u: String, base: String): String? {
+        if (u.isBlank() || u.trimStart().startsWith(",")) return null // 没有网址，只有选项
         val r = Rules.resolve(base, u.replace("\n", "").replace("\\/", "/"))
         return r.takeIf { it.startsWith("http", true) }
     }

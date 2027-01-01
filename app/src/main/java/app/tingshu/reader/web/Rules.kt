@@ -88,7 +88,8 @@ class Rules(private val content: Any?, val baseUrl: String, val scope: Scope) {
         rule = cut[0]
         val template = "{{" in rule || "@get:{" in rule || "{$." in rule || input is Groups && GROUP.containsMatchIn(rule)
         val out: Any? = when {
-            template -> fill(rule, input)
+            // @json: 后面不是路径，而是夹着 {$.x} 的文字
+            template -> fill(if (rule.startsWith("@json:", true) && !rule.substring(6).trimStart().startsWith("$")) rule.substring(6) else rule, input)
             rule.isEmpty() -> input
             else -> combine(rule, input, elements)
         }

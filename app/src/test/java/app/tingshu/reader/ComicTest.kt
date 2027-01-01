@@ -215,6 +215,16 @@ class ComicTest {
             down = true; val w = books.open(m.id) as WebBook; for (i in 2..4) w.pictures(i).forEach { assertTrue(w.picture(it).exists()) }
             WebBook.trim(app, 0); assertTrue("用户缓存的不清理", w.picture(w.pictures(4)[0]).exists())
             books.delete(m.id); assertFalse(File(app.filesDir, "books/${m.id}").exists()); assertTrue(runCatching { w.picture(w.pictures(4)[0]) }.isFailure); assertFalse(File(app.filesDir, "books/${m.id}").exists())
+            // 每一类书源有自己的管理页，互相看不见，也删不到别人的；混在一份文件里导入会自动分开
+            val manage = Robolectric.buildActivity(SourcesActivity::class.java, SourcesActivity.intent(app, Kind.COMIC)).setup().get(); main.idle()
+            assertEquals("漫画书源 1", manage.findViewById<TextView>(R.id.title).text.toString()); assertEquals(1, manage.findViewById<ListView>(R.id.list).adapter.count)
+            SourcesActivity::class.java.getDeclaredMethod("import", kotlin.jvm.functions.Function0::class.java).apply { isAccessible = true }.invoke(manage, { org.json.JSONArray(listOf(source("漫画二").put("bookSourceUrl", "http://x/2"), site.source("小说二", id = "/two"), source("有声").put("bookSourceUrl", "http://x/3").put("bookSourceType", 1))).toString() })
+            settle { ShadowAlertDialog.getLatestAlertDialog()?.let { shadowOf(it).title } == "导入完成" }
+            assertEquals("新增 1 个漫画书源\n另有 1 个小说书源、1 个有声书源，已放到各自的管理页", shadowOf(ShadowAlertDialog.getLatestAlertDialog()).message.toString().lines().let { l -> l[0] + "\n" + l[1].replace("1 个有声书源、1 个小说书源", "1 个小说书源、1 个有声书源") })
+            assertEquals("漫画书源 2", manage.findViewById<TextView>(R.id.title).text.toString()); shot(manage, "42-sources-comic")
+            manage.findViewById<View>(R.id.all).performClick(); manage.findViewById<View>(R.id.delete).performClick(); ShadowAlertDialog.getLatestAlertDialog().getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick(); main.idle()
+            assertEquals(mapOf(Kind.NOVEL to 2, Kind.AUDIO to 1), sources.list().groupingBy { it.kind }.eachCount()); sources.import(parse(source("漫画源")))
+            s.findViewById<View>(R.id.sources).performClick(); assertEquals(Kind.COMIC.ordinal, shadowOf(s).nextStartedActivity.getIntExtra("kind", -1))
             // 换源只找漫画书源
             assertEquals(listOf("漫画源"), sources.searchable(Kind.COMIC).map { sources.get(it)!!.name })
         } finally { site.close() }
@@ -230,6 +240,22 @@ class ComicTest {
         (ShadowAlertDialog.getLatestAlertDialog() as android.app.AlertDialog).let { shadowOf(it).let { s -> assertTrue("${s.message}", "没有取到图片" in s.message) }; it.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick() }; main.idle()
         shadowOf(l).performItemClick(names().indexOf("乙")); settle { (books.open(id) as WebBook).sourceName == "乙" && a.comic.current?.ready == true }
         assertEquals(1, books.list().size); assertEquals(Kind.COMIC, books.list()[0].kind)
+    }
+
+    /** 漫客栈、SF 这类书源的写法：编号存在不显示的字段里，网址是 @json: 加文字 */
+    @Test fun keepsIdsStoredInFieldsWeDoNotShow() {
+        val s = parse(JSONObject().put("bookSourceUrl", "http://h.com").put("bookSourceName", "接口").put("bookSourceType", 2).put("searchUrl", "/s?q={{key}}")
+            .put("ruleSearch", JSONObject().put("bookList", "\$.list[*]").put("name", "\$.t").put("bookUrl", "@json:/b/{\$.f}").put("wordCount", "@put:{w:\$.w}"))
+            .put("ruleBookInfo", JSONObject().put("init", "\$.data").put("name", "\$.t").put("wordCount", "@put:{p:\$.id}"))
+            .put("ruleToc", JSONObject().put("chapterList", "\$.data.c[*]").put("chapterName", "\$.t").put("chapterUrl", "/c?id={{\$.i}}&comic=@get:{p}&w=@get:{w}"))
+            .put("ruleContent", JSONObject().put("content", "\$.data..image\n<js>result.split('\\n').map(x => '<img src=\"' + x + ',{\"headers\":{\"Referer\":\"r\"}}\">').join('\\n')</js>")))[0]
+        var page = "{}"
+        val c = SourceClient(s) { r, _, _ -> Response(r.url, 200, emptyMap(), when { "/s?" in r.url -> "{\"list\":[{\"t\":\"书\",\"f\":\"ABC\",\"w\":7}]}"; "/b/" in r.url -> "{\"data\":{\"t\":\"书\",\"id\":42,\"c\":[{\"t\":\"一\",\"i\":1}]}}"; else -> page }) }
+        val b = c.search("书")[0]; assertEquals("http://h.com/b/ABC", b.bookUrl)
+        val i = c.info(b); assertEquals("http://h.com/c?id=1&comic=42&w=7", i.chapters[0].url)
+        assertEquals("一张图都没有时要报错，不能把网页当成图", "这一章没有取到图片", runCatching { c.pictures(emptyMap(), i.vars, i.chapters[0], null) }.exceptionOrNull()?.message)
+        page = "{\"data\":{\"page\":[{\"image\":\"http://i/1.jpg\"},{\"image\":\"http://i/2.jpg\"}]}}"
+        assertEquals(listOf("http://i/1.jpg", "http://i/2.jpg"), c.pictures(emptyMap(), i.vars, i.chapters[0], null).map { it.substringBefore(",") })
     }
 
     @Test fun decodesPicturesWithTheSourcesOwnScript() {

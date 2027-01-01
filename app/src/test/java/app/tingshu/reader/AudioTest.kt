@@ -119,6 +119,24 @@ class AudioTest {
         assertEquals("不是小说、漫画或有声书", parse(source("x") { put("bookSourceType", 3) })[0].unsupported)
     }
 
+    /** 一些整理站给出的是旧写法：规则是字符串，类型写成小说，正文规则用 $ 表示要开浏览器 */
+    @Test fun acceptsOldFormatSources() {
+        fun old(content: String, group: String = "") = source("旧", "/old") { put("bookSourceType", 0).put("bookSourceGroup", group); for (k in listOf("ruleSearch", "ruleToc")) put(k, getJSONObject(k).toString()); put("ruleContent", JSONObject().put("content", content).toString()) }
+        for (c in listOf("\$id.jp_audio_0@src", "tag.source@src", "\$\$.mp3")) assertEquals(c, Kind.AUDIO, parse(old(c))[0].kind)
+        assertEquals(Kind.AUDIO, parse(old("\$.data", "有声"))[0].kind); assertEquals(Kind.NOVEL, parse(old("id.content@html"))[0].kind); assertEquals(Kind.NOVEL, parse(old("\$.data"))[0].kind)
+        assertEquals("\$.data", parse(old("\$.data"))[0].content["content"]); assertEquals("\$[0].a", parse(old("\$[0].a"))[0].content["content"])
+        val ch = WebChapter("一", "$base/play/1", false); val asked = ArrayList<List<Any?>>()
+        try {
+            Browser.engine = { r, _, js, media, _ -> asked.add(listOf(r.url, js, media?.pattern)); if (media != null) Browser.Page(r.url, "http://h.com/got.mp3?k=1") else Browser.Page(r.url, "<audio id='jp_audio_0' src='http://h.com/a.mp3'></audio>") }
+            assertEquals("http://h.com/a.mp3", SourceClient(parse(old("\$id.jp_audio_0@src"))[0]).audio(emptyMap(), emptyMap(), ch, null))
+            assertEquals("http://h.com/got.mp3?k=1", SourceClient(parse(old("\$\$.mp3@operate:play()"))[0]).audio(emptyMap(), emptyMap(), ch, null))
+        } finally { Browser.engine = null }
+        assertEquals(listOf("$base/play/1", null, null), asked[0]); assertEquals("play()", asked[1][1]); assertTrue(Regex(asked[1][2] as String).let { it.containsMatchIn("http://a/1.mp3?x") && !it.containsMatchIn("http://a/1xmp3") })
+        // 以前当成小说收下的，再导入一次就挪到有声书
+        sources.import(parse(old("\$.data"))); assertEquals(Kind.NOVEL, sources.list().single().kind)
+        sources.import(parse(old("\$.data", "有声"))); assertEquals(Kind.AUDIO, sources.list().single().kind)
+    }
+
     @Test fun playsOneEpisodeAfterAnother() {
         val id = add(source("甲")); assertEquals(Kind.AUDIO, books.list()[0].kind)
         val a = Robolectric.buildActivity(AudioActivity::class.java, AudioActivity.intent(app, id, true)).setup().get()
