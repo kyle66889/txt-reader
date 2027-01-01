@@ -26,6 +26,8 @@ class SourcesActivity : Activity() {
     private var filter: SourceState? = null
     /** 只看自带登录表单的 */
     private var forms = false
+    /** 只看小说或只看漫画的 */
+    private var kind: Kind? = null
     @Volatile private var cancelled = false
 
     override fun onCreate(state: Bundle?) {
@@ -57,12 +59,13 @@ class SourcesActivity : Activity() {
     private fun reload() {
         all = store.list()
         if (filter != null && all.none { it.state == filter }) filter = null
+        if (kind != null && all.none { it.kind == kind }) kind = null
         if (forms && all.none { it.form }) forms = false
         show()
     }
 
     private fun show() {
-        shown = if (forms) all.filter { it.form } else if (filter == null) all else all.filter { it.state == filter }
+        shown = if (kind != null) all.filter { it.kind == kind } else if (forms) all.filter { it.form } else if (filter == null) all else all.filter { it.state == filter }
         // 看不见的书源不能还处于选中状态，免得误删
         picked.retainAll(shown.mapTo(HashSet()) { it.key })
         update()
@@ -72,8 +75,8 @@ class SourcesActivity : Activity() {
         fun vis(id: Int, on: Boolean) { findViewById<View>(id).visibility = if (on) View.VISIBLE else View.GONE }
         findViewById<TextView>(R.id.title).text = if (all.isEmpty()) "书源" else "书源 ${all.size}"
         findViewById<CheckBox>(R.id.all).apply { isChecked = shown.isNotEmpty() && picked.size == shown.size; text = "全选（已选 ${picked.size} / ${shown.size}）" }
-        findViewById<TextView>(R.id.filter).text = "筛选：${if (forms) FORMS else filter?.label ?: "全部"} ▾"
-        findViewById<TextView>(R.id.empty).text = "还没有书源\n\n点右上角“导入”，可以粘贴书源网址或内容，也可以选 JSON 文件。应用不自带书源。"
+        findViewById<TextView>(R.id.filter).text = "筛选：${kind?.label ?: if (forms) FORMS else filter?.label ?: "全部"} ▾"
+        findViewById<TextView>(R.id.empty).text = "还没有书源\n\n点右上角“导入”，可以粘贴书源网址或内容，也可以选 JSON 文件。小说和漫画的书源都可以。应用不自带书源。"
         vis(R.id.bar, all.isNotEmpty()); vis(R.id.check, all.isNotEmpty()); vis(R.id.empty, all.isEmpty()); vis(R.id.delete, picked.isNotEmpty())
         findViewById<TextView>(R.id.delete).text = "删除 ${picked.size} 个"
         adapter.notifyDataSetChanged()
@@ -87,7 +90,7 @@ class SourcesActivity : Activity() {
             val view = v ?: layoutInflater.inflate(R.layout.item_source, parent, false)
             val s = shown[i]
             view.findViewById<CheckBox>(R.id.check).isChecked = s.key in picked
-            view.findViewById<TextView>(R.id.name).text = s.name
+            view.findViewById<TextView>(R.id.name).text = if (s.kind == Kind.NOVEL) s.name else "【${s.kind.label}】${s.name}"
             view.findViewById<TextView>(R.id.url).text = if (s.note.isEmpty()) s.url else "${s.note} · ${s.url}"
             view.findViewById<TextView>(R.id.state).apply { text = if (s.state == SourceState.UNKNOWN) "" else s.state.label; setTextColor(getColor(if (s.state == SourceState.DEAD) R.color.brand else R.color.dim)) }
             view.findViewById<View>(R.id.login).apply { visibility = if (s.form) View.VISIBLE else View.GONE; setOnClickListener { login(s.key) } }
@@ -97,8 +100,9 @@ class SourcesActivity : Activity() {
 
     private fun chooseFilter() {
         val options = listOf(null) + SourceState.entries
-        val names = options.map { o -> "${o?.label ?: "全部"}（${if (o == null) all.size else all.count { it.state == o }}）" } + all.count { it.form }.let { if (it > 0) listOf("$FORMS（$it）") else emptyList() }
-        AlertDialog.Builder(this).setTitle("筛选").setItems(names.toTypedArray()) { _, i -> forms = i == options.size; filter = options.getOrNull(i); show() }.show()
+        val kinds = Kind.entries.filter { k -> all.any { it.kind == k } }.takeIf { it.size > 1 }.orEmpty()
+        val names = options.map { o -> "${o?.label ?: "全部"}（${if (o == null) all.size else all.count { it.state == o }}）" } + all.count { it.form }.let { if (it > 0) listOf("$FORMS（$it）") else emptyList() } + kinds.map { k -> "${k.label}（${all.count { it.kind == k }}）" }
+        AlertDialog.Builder(this).setTitle("筛选").setItems(names.toTypedArray()) { _, i -> kind = kinds.getOrNull(i - (names.size - kinds.size)); forms = kind == null && i == options.size; filter = options.getOrNull(i); show() }.show()
     }
 
     private fun confirmDelete() {
@@ -139,7 +143,7 @@ class SourcesActivity : Activity() {
                 val count = SourceState.entries.drop(1).joinToString("，") { s -> "${s.label} ${checked.count { it.state == s }} 个" }
                 if (dead.isEmpty()) alert(if (cancelled) "检测已停止" else "检测完成", "$count。") else {
                     // 列出打不开的并全部选中，由用户确认后再删除
-                    filter = SourceState.DEAD; forms = false
+                    filter = SourceState.DEAD; forms = false; kind = null
                     picked.clear(); picked.addAll(dead.map { it.key })
                     show()
                     alert(if (cancelled) "检测已停止" else "检测完成", "$count。\n\n打不开和太慢的已经列出并选中，看过没问题就点下面的“删除”。")

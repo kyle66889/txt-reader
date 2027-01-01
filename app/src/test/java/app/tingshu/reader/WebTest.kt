@@ -266,7 +266,7 @@ class WebTest {
         val a = site.source("甲"); val b = site.source("乙", id = "/b")
         val first = sources.import(parse(a, b, JSONObject(a.toString()).put("bookSourceUrl", site.base + "/"), JSONObject(a.toString()).put("bookSourceUrl", site.base + "#别人改过名").put("bookSourceName", "x"),
             site.source("听书", id = "/m").put("bookSourceType", 1), site.source("没有搜索", id = "/n").put("searchUrl", "")))
-        assertEquals(2, first.added); assertEquals(0, first.updated); assertEquals(2, first.duplicates); assertEquals(mapOf("不是文字小说" to 1, "不支持搜索" to 1), first.skipped)
+        assertEquals(2, first.added); assertEquals(0, first.updated); assertEquals(2, first.duplicates); assertEquals(mapOf("不是小说或漫画" to 1, "不支持搜索" to 1), first.skipped)
         sources.import(parse(a, b)).let { assertEquals(0, it.added); assertEquals(2, it.duplicates) }
         // 更新时间更晚的换成新规则，数量不变；更早的不理会
         sources.import(parse(site.source("甲新", "/post").put("lastUpdateTime", 200L), site.source("乙旧", id = "/b").put("lastUpdateTime", 1L))).let { assertEquals(1, it.updated); assertEquals(1, it.duplicates); assertEquals(0, it.added) }

@@ -245,11 +245,11 @@ class ImportTest {
         main.idle(); shot(a.window.decorView, "14-select.png")
         v(R.id.delete_selected).performClick(); assertFalse(box()!!.isChecked); box()!!.isChecked = true
         main.idle(); shot(dialog.window!!.decorView, "15-delete.png")
-        dialog.ok.performClick(); settle { store.list().size == 1 && v(R.id.shelf_title).text == "书架" }
+        dialog.ok.performClick(); settle { store.list().size == 1 && v(R.id.shelf_title).visibility == View.GONE }
         assertEquals("只剩没选的那本的原文件", 1, (1..5).count { File(dir, "小说0$it.txt").exists() })
-        assertEquals("书架", v(R.id.shelf_title).text); assertEquals(View.GONE, v(R.id.delete_selected).visibility)
+        assertEquals(View.VISIBLE, a.findViewById<View>(R.id.tabs).visibility); assertEquals(View.GONE, v(R.id.delete_selected).visibility)
         // 返回键退出多选，不退出应用
-        v(R.id.manage).performClick(); @Suppress("DEPRECATION") a.onBackPressed(); assertFalse(a.isFinishing); assertEquals("书架", v(R.id.shelf_title).text)
+        v(R.id.manage).performClick(); @Suppress("DEPRECATION") a.onBackPressed(); assertFalse(a.isFinishing); assertEquals(View.VISIBLE, a.findViewById<View>(R.id.tabs).visibility)
     }
 
     @Test fun batchKeepsBooksWhoseFileChanged() {

@@ -2,6 +2,7 @@ package app.tingshu.reader.ui
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
@@ -26,6 +27,7 @@ class SearchActivity : Activity() {
     /** 书名和作者都相同的，合并成一条，点开再选书源 */
     private class Hit(val first: WebResult, val key: String) { val all = arrayListOf(first); var author = first.author; var good = false; var rank = 0 }
 
+    private var kind = Kind.NOVEL
     private val main = Handler(Looper.getMainLooper())
     private val hits = ArrayList<Hit>()
     private val byName = HashMap<String, ArrayList<Hit>>()
@@ -47,6 +49,14 @@ class SearchActivity : Activity() {
         }
         setDarkBars(resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
         findViewById<View>(R.id.back).setOnClickListener { finish() }
+        kind = Kind.entries.getOrElse(intent.getIntExtra("kind", 0)) { Kind.NOVEL }
+        for ((i, k) in Kind.entries.withIndex()) findViewById<LinearLayout>(R.id.kinds).addView(TextView(this).apply {
+            text = k.label; textSize = 14f; gravity = android.view.Gravity.CENTER
+            val dp = resources.displayMetrics.density
+            setPadding((16 * dp).toInt(), 0, (16 * dp).toInt(), 0)
+            setOnClickListener { if (kind != k) { kind = k; dress(); again() } }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, (32 * resources.displayMetrics.density).toInt()).apply { if (i > 0) marginStart = (8 * resources.displayMetrics.density).toInt() })
+        dress()
         findViewById<View>(R.id.sources).setOnClickListener { startActivity(Intent(this, SourcesActivity::class.java)) }
         findViewById<View>(R.id.library).setOnClickListener { startActivity(LibraryActivity.intent(this, findViewById<EditText>(R.id.query).text.toString().trim())) }
         findViewById<View>(R.id.go).setOnClickListener { searching?.takeIf { !it.finished }?.stop() ?: search() }
@@ -58,11 +68,29 @@ class SearchActivity : Activity() {
     override fun onResume() { super.onResume(); if (word.isEmpty()) idle() }
     override fun onDestroy() { searching?.cancel(); main.removeCallbacksAndMessages(null); io.shutdownNow(); super.onDestroy() }
 
+    private fun dress() {
+        val kinds = findViewById<LinearLayout>(R.id.kinds)
+        Kind.entries.forEachIndexed { i, k -> (kinds.getChildAt(i) as TextView).apply {
+            isSelected = k == kind
+            setTextColor(if (isSelected) android.graphics.Color.WHITE else getColor(R.color.ink)); setBackgroundResource(if (isSelected) R.drawable.btn_primary else R.drawable.btn_secondary)
+        } }
+        findViewById<View>(R.id.library).visibility = if (kind == Kind.NOVEL) View.VISIBLE else View.GONE
+        findViewById<EditText>(R.id.query).hint = if (kind == Kind.NOVEL) "书名或作者" else "漫画名"
+    }
+
+    /** 换了类型：搜过的词接着在新类型里搜 */
+    private fun again() {
+        searching?.cancel(); searching = null
+        hits.clear(); byName.clear(); shown = emptyList(); rest = emptyList(); word = ""; findViewById<TextView>(R.id.go).text = "搜索"
+        adapter.notifyDataSetChanged()
+        if (findViewById<EditText>(R.id.query).text.isNotBlank() && SourceStore.get(this).searchable(kind).isNotEmpty()) search() else idle()
+    }
+
     private fun status(s: String) { findViewById<TextView>(R.id.status).text = s }
 
     private fun idle() {
-        val n = SourceStore.get(this).searchable().size
-        status(if (n == 0) "还没有书源，先点右边导入" else "可用书源 $n 个")
+        val n = SourceStore.get(this).searchable(kind).size
+        status(if (n == 0) "还没有${if (kind == Kind.NOVEL) "" else kind.label}书源，先点“管理书源”导入" else "可用书源 $n 个")
     }
 
     private fun search() {
@@ -70,7 +98,7 @@ class SearchActivity : Activity() {
         val key = q.text.toString().trim()
         if (key.isEmpty()) return
         val store = SourceStore.get(this)
-        val sources = store.searchable()
+        val sources = store.searchable(kind)
         if (sources.isEmpty()) { startActivity(Intent(this, SourcesActivity::class.java)); return }
         getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(q.windowToken, 0)
         q.clearFocus()
@@ -144,9 +172,9 @@ class SearchActivity : Activity() {
             val h = rows.getOrNull(i)
             fun text(id: Int, s: CharSequence) = view.findViewById<TextView>(id).run { text = s; visibility = if (s.isEmpty()) View.GONE else View.VISIBLE }
             view.findViewById<View>(R.id.card).visibility = if (h == null) View.GONE else View.VISIBLE
-            text(R.id.more, if (h == null) "另有 ${rest.size} 本书名里没有“$word”，点这里显示" else "")
+            text(R.id.more, if (h == null) "另有 ${rest.size} 本${if (kind == Kind.NOVEL) "书名" else "名字"}里没有“$word”，点这里显示" else "")
             if (h == null) return view
-            view.findViewById<CoverView>(R.id.cover).title = h.first.name
+            view.findViewById<CoverView>(R.id.cover).let { cover(it, h) }
             text(R.id.name, marked(h.first.name))
             view.findViewById<TextView>(R.id.author).text = listOf(h.author.ifEmpty { "作者不详" }, h.all.firstOrNull { it.kind.isNotEmpty() }?.kind.orEmpty()).filter { it.isNotEmpty() }.joinToString(" · ")
             text(R.id.count, if (h.all.size > 1) "${h.all.size} 个书源" else h.first.source.name)
@@ -164,15 +192,31 @@ class SearchActivity : Activity() {
     }
 
     private fun choose(h: Hit) {
-        if (h.all.size == 1) return open(h.first, h)
-        AlertDialog.Builder(this).setTitle("《${h.first.name}》选择书源")
-            .setItems(h.all.map { it.source.name + if (it.latest.isNotEmpty()) "\n${it.latest}" else "" }.toTypedArray()) { _, i -> open(h.all[i], h) }.show()
+        val head = layoutInflater.inflate(R.layout.dialog_book, null)
+        fun text(id: Int, s: String) = head.findViewById<TextView>(id).run { text = s; visibility = if (s.isEmpty()) View.GONE else View.VISIBLE }
+        cover(head.findViewById(R.id.cover), h)
+        text(R.id.name, h.first.name)
+        text(R.id.author, h.author.ifEmpty { "作者不详" })
+        text(R.id.kind, h.all.firstOrNull { it.kind.isNotEmpty() }?.kind.orEmpty())
+        text(R.id.latest, h.all.firstOrNull { it.latest.isNotEmpty() }?.let { "最新：${it.latest}" }.orEmpty())
+        text(R.id.intro, h.all.maxByOrNull { it.intro.length }?.intro.orEmpty())
+        head.findViewById<TextView>(R.id.intro).movementMethod = android.text.method.ScrollingMovementMethod()
+        text(R.id.pick, if (h.all.size > 1) "从哪个书源看（${h.all.size} 个）" else "")
+        val b = AlertDialog.Builder(this).setNegativeButton("取消", null)
+        if (h.all.size == 1) b.setView(head).setPositiveButton("加入书架，开始看") { _, _ -> open(h.first, h) }
+        else b.setCustomTitle(head).setItems(h.all.map { it.source.name + if (it.latest.isNotEmpty()) "\n${it.latest}" else "" }.toTypedArray()) { _, i -> open(h.all[i], h) }
+        b.show()
+    }
+
+    private fun cover(v: CoverView, h: Hit) {
+        val r = h.all.firstOrNull { it.cover.isNotEmpty() }
+        v.show(h.first.name, h.author, r?.cover) { SourceClient(r!!.source, 8_000).picture(r.cover, true) }
     }
 
     /** 取目录，放上书架并打开 */
     private fun open(r: WebResult, h: Hit) {
         val store = BookStore.get(this)
-        store.findWeb(r)?.let { startActivity(ReaderActivity.intent(this, it)); return }
+        store.findWeb(r)?.let { startActivity(bookIntent(this, it, kind)); return }
         var task: Future<*>? = null
         val busy = AlertDialog.Builder(this).setMessage("正在取目录…").setNegativeButton("取消") { _, _ -> task?.cancel(true) }.setCancelable(false).show()
         task = io.submit {
@@ -180,11 +224,14 @@ class SearchActivity : Activity() {
             main.post {
                 if (isDestroyed || !busy.isShowing) { got.getOrNull()?.let { store.delete(it.id) }; return@post } // 已取消
                 busy.dismiss()
-                got.onSuccess { toast("已加入书架，共 ${it.chapters} 章"); startActivity(ReaderActivity.intent(this, it.id)) }
+                got.onSuccess { toast("已加入书架，共 ${it.chapters} ${if (it.kind == Kind.COMIC) "话" else "章"}"); startActivity(bookIntent(this, it.id, it.kind)) }
                     .onFailure { e -> sourceFailed(e, r.source, "没有打开", "可以换一个书源试试。") }
             }
         }
     }
 
-    private companion object { const val VERIFY = 7 }
+    companion object {
+        private const val VERIFY = 7
+        fun intent(c: Context, kind: Kind): Intent = Intent(c, SearchActivity::class.java).putExtra("kind", kind.ordinal)
+    }
 }

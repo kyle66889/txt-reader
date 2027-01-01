@@ -1,10 +1,10 @@
 # TXT Tingshu (TXT听书)
 
-A minimal Android reader for Chinese TXT novels, built around listening, with the phone's own text-to-speech engine or downloadable offline voices. It can also search the web with Legado-format book sources that you import yourself. No account, no ads.
+A minimal Android reader for Chinese TXT novels, built around listening, with the phone's own text-to-speech engine or downloadable offline voices. It can also search the web with Legado-format book sources that you import yourself, for novels and comics. No account, no ads.
 
 ## Download
 
-**[Download the APK (v2.0)](https://github.com/kyle66889/txt-reader/raw/main/apk/txt-tingshu-2.0.apk)**
+**[Download the APK (v2.1)](https://github.com/kyle66889/txt-reader/raw/main/apk/txt-tingshu-2.1.apk)**
 
 Requires Android 8.0 or later. Installing over an older version keeps your books and progress. The first time you install it, Android asks you to allow your browser or file manager to install unknown apps.
 
@@ -20,6 +20,8 @@ Requires Android 8.0 or later. Installing over an older version keeps your books
 - **Traditional to simplified**: books in traditional Chinese are shown and read in simplified Chinese. Switch back to the original under **界面** (Style) at any time without losing your place.
 - **English books**: English and Chinese books each have their own engine and voice, and an English book only offers voices that can read English.
 - **Online search**: import book sources in the Legado 3.0 JSON format, search them all at once, and add a result to the shelf. The same book from several sources is shown as one card with title, author, latest chapter and summary. Books whose title and author don't match your search are tucked away at the end. Sources that answer quickly are searched first, and you can stop a search at any time and keep what it found. Chapters are downloaded as you read or listen and stay on the phone, and the next 5 are fetched ahead while listening. You can also download the next 100 before going to bed.
+- **Comics**: import Legado comic sources, tap **漫画** when searching, and read. Scroll up and down through chapters without a break, or turn pages left to right or right to left. Pinch or double-tap to zoom, use the volume keys to move, dim the screen further than the system allows, and jump by chapter or page. Long strips are decoded in pieces, so they don't fill the memory. Your place is kept to the exact spot in a picture, and you can download the next 20 chapters for offline reading.
+- **Two shelves**: novels (**小说**) and comics (**漫画**) each have their own shelf and search, with cover pictures where the source has them. A card at the top takes you back to the last one you read.
 - **Switch source**: while reading a web book, tap **换源** in the top bar to move it to another source. The app checks that your current chapter loads there first, then keeps your place, and carries on reading aloud if it was. If the new source fails, nothing changes. Sources found earlier are remembered with the book, so you can switch back and forth without searching again.
 - **Book source manager**: duplicates are skipped on import. One tap checks every source, lists the ones that are unreachable or too slow and selects them, and you confirm before anything is deleted. If nothing can be reached, the app assumes the phone is offline and marks nothing.
 - **Sleep timer**: 15, 30, 60 or 90 minutes, or a custom time. It works with the screen off.
@@ -39,6 +41,8 @@ For an English book, use the system engine with an English voice, or download th
 
 To search online, tap the magnifier on the shelf, then **管理书源** (Manage sources) and **导入** (Import). Paste a link or JSON text, or pick a JSON file. With a large collection, run **检测** (Check) once and delete the unreachable sources, because they slow down every search. Long-press a web book on the shelf to update its chapter list or download chapters.
 
+Comics work the same way: import comic sources under **管理书源**, then choose **漫画** above the search results. If you imported a source collection before version 2.1, import it again, because earlier versions skipped the comic sources in it. In a comic, tap the middle of the screen for the menu.
+
 Some websites want you to log in or pass a human check. When a search finds such sources, tap the line above the results to open the website in the app. Log in to your own account or finish the check yourself, then tap **完成** (Done). Some sources bring their own login or settings form instead. Tap **登录/设置** next to the source in the manager (filter by **可以登录** to list them all), or the current source in the switch-source window. You can also long-press a source in the manager, or use **打开原网站** (Open website) in the switch-source window.
 
 If there is no sound with the system engine, or Chinese is not read, search for "Text-to-speech" in the system settings, choose an engine and install its Chinese voice data. A downloaded voice is more reliable overnight than an online one.
@@ -51,7 +55,7 @@ If the phone stops reading in the background, set the app's battery usage to **U
 
 Supported: default (JSOUP), CSS, XPath, JSONPath and regex rules, JavaScript rules, `@put`/`@get`, `##` replacement, GET and POST searches, GBK sites, multi-page chapter lists and chapters, pages that need a browser (`webView`, `webJs`, `sourceRegex`), AES/DES/3DES, digest and HMAC functions, login and settings forms (`loginUi`, `loginUrl`, `loginCheckJs`), and a fixed list of harmless Java classes for `JavaImporter`.
 
-Not supported: typed captchas that appear in the middle of a search rather than in the login form, RSA functions, single sources over 500,000 characters, and audio or comic sources. The app does not get around logins, human checks or paid chapters. Source scripts run in a sandbox with no access to files or other Java classes, and with a time limit.
+Not supported: typed captchas that appear in the middle of a search rather than in the login form, RSA functions, single sources over 500,000 characters, and audio sources. The app does not get around logins, human checks or paid chapters. Source scripts run in a sandbox with no access to files or other Java classes, and with a time limit.
 
 ## Build
 
@@ -105,6 +109,7 @@ Web pages are parsed with [jsoup](https://jsoup.org) (MIT). Source scripts run o
 
 ## Changelog
 
+- **2.1**: Adds comics from imported Legado comic sources, with a reader for long strips and single pages. Novels and comics have separate shelves and searches. Real cover pictures, a card to continue the last book, a details window before adding a search result, and a cleaner look.
 - **2.0**: Adds free classics from Project Gutenberg, with built-in search for Chinese and English books. Books in traditional Chinese can be shown and read in simplified Chinese. English books get their own voice setting, limited to voices that can read English, and Kokoro gains three English voices. English sentences no longer break after "Mr." or in the middle of a word. Notification sounds no longer interrupt listening; only calls, alarms and voice recording pause it, and it resumes by itself. Fixes offline voices going silent after a while: long sentences made memory use grow to 2 GB, and the system then killed the voice engine. If a voice stops responding, the app reconnects it, skips a sentence that keeps breaking it, and as a last resort continues with another voice on the phone.
 - **1.9.1**: Fixes a crash with the ZipVoice voices when the speed is above normal. All offline voices are clearer when sped up: they no longer swallow words, and the speed now matches the setting. Lines a voice cannot read, such as rows of symbols, are treated as a pause; several in a row used to stop listening.
 - **1.9**: Adds the ZipVoice and 角色声 offline voice packages, seven voices in all. Removes Matcha and frees the space it used; if it was your only offline voice, the app switches back to the system engine. Tapping a voice plays a sample even while listening is paused.

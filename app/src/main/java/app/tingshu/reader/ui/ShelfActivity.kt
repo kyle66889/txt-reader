@@ -14,6 +14,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.Settings
+import android.graphics.Typeface
 import android.view.View
 import android.view.ViewGroup
 import android.widget.*
@@ -22,6 +23,9 @@ import app.tingshu.reader.core.LogFilter
 import app.tingshu.reader.core.TextDecoder
 import app.tingshu.reader.data.*
 import app.tingshu.reader.tts.Listening
+import app.tingshu.reader.web.HttpException
+import app.tingshu.reader.web.Kind
+import app.tingshu.reader.web.WebBook
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -31,6 +35,9 @@ import java.util.concurrent.atomic.AtomicInteger
 class ShelfActivity : Activity(), Listening.Listener {
     private val store by lazy { BookStore.get(this) }
     private val main = Handler(Looper.getMainLooper())
+    private val prefs by lazy { Prefs.get(this) }
+    /** 现在看的是哪个书架 */
+    private var kind = Kind.NOVEL
     private var books: List<BookMeta> = emptyList()
 
     override fun onCreate(state: Bundle?) {
@@ -43,14 +50,23 @@ class ShelfActivity : Activity(), Listening.Listener {
         }
         setDarkBars(resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
         findViewById<View>(R.id.add).setOnClickListener { chooseSource() }
-        findViewById<View>(R.id.search).setOnClickListener { startActivity(Intent(this, SearchActivity::class.java)) }
-        findViewById<View>(R.id.empty_search).setOnClickListener { startActivity(Intent(this, SearchActivity::class.java)) }
+        kind = Kind.entries.getOrElse(prefs.shelf) { Kind.NOVEL }
+        for (k in Kind.entries) tabs.addView(TextView(this).apply {
+            text = k.label; gravity = android.view.Gravity.CENTER_VERTICAL
+            val dp = resources.displayMetrics.density
+            setPadding((10 * dp).toInt(), 0, (10 * dp).toInt(), 0)
+            background = null
+            setOnClickListener { if (kind != k) { kind = k; prefs.shelf = k.ordinal; selected = null; refresh(); this@ShelfActivity.findViewById<GridView>(R.id.grid).setSelection(0) } }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        findViewById<View>(R.id.search).setOnClickListener { startActivity(SearchActivity.intent(this, kind)) }
+        findViewById<View>(R.id.empty_search).setOnClickListener { startActivity(SearchActivity.intent(this, kind)) }
+        findViewById<View>(R.id.resume).setOnClickListener { recent?.let { open(it) } }
         findViewById<View>(R.id.empty_add).setOnClickListener { pickFiles() }
         findViewById<View>(R.id.empty_folder).setOnClickListener { chooseFolder() }
         findViewById<GridView>(R.id.grid).apply {
             emptyView = this@ShelfActivity.findViewById(R.id.empty)
             adapter = this@ShelfActivity.adapter
-            setOnItemClickListener { _, _, i, _ -> if (selected != null) toggle(books[i].id) else startActivity(ReaderActivity.intent(this@ShelfActivity, books[i].id)) }
+            setOnItemClickListener { _, _, i, _ -> if (selected != null) toggle(books[i].id) else open(books[i]) }
             setOnItemLongClickListener { _, _, i, _ -> if (selected != null) toggle(books[i].id) else bookMenu(books[i]); true }
         }
         findViewById<View>(R.id.manage).setOnClickListener { select(if (selected == null) emptySet() else null) }
@@ -61,6 +77,9 @@ class ShelfActivity : Activity(), Listening.Listener {
         findViewById<View>(R.id.player_exit).setOnClickListener { Listening.stop() }
         if (state == null) handleIntent(intent)
     }
+
+    private val tabs get() = findViewById<LinearLayout>(R.id.tabs)
+    private fun open(b: BookMeta) = startActivity(bookIntent(this, b.id, b.kind))
 
     override fun onStart() { super.onStart(); Listening.add(this); onListeningChanged() }
     override fun onStop() { Listening.remove(this); super.onStop() }
@@ -75,10 +94,17 @@ class ShelfActivity : Activity(), Listening.Listener {
     private fun showSelection() {
         val s = selected
         fun show(id: Int, on: Boolean) { findViewById<View>(id).visibility = if (on) View.VISIBLE else View.GONE }
-        findViewById<TextView>(R.id.shelf_title).text = if (s == null) "书架" else "已选 ${s.size} 本"
+        findViewById<TextView>(R.id.shelf_title).text = if (s == null) "" else "已选 ${s.size} 本"
+        show(R.id.shelf_title, s != null); show(R.id.tabs, s == null)
+        Kind.entries.forEachIndexed { i, k -> (tabs.getChildAt(i) as TextView).apply {
+            isSelected = k == kind
+            textSize = if (isSelected) 24f else 17f; setTextColor(getColor(if (isSelected) R.color.ink else R.color.dim))
+            typeface = if (isSelected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        } }
         findViewById<TextView>(R.id.manage).text = if (s == null) "管理" else "完成"
         findViewById<TextView>(R.id.shelf_all).text = if (s != null && s.size == books.size) "全不选" else "全选"
-        show(R.id.manage, books.isNotEmpty()); show(R.id.add, s == null); show(R.id.search, s == null); show(R.id.shelf_all, s != null); show(R.id.delete_selected, s != null)
+        showRecent()
+        show(R.id.manage, books.isNotEmpty()); show(R.id.add, s == null && kind == Kind.NOVEL); show(R.id.search, s == null); show(R.id.shelf_all, s != null); show(R.id.delete_selected, s != null)
         findViewById<TextView>(R.id.delete_selected).apply {
             isEnabled = !s.isNullOrEmpty(); alpha = if (isEnabled) 1f else 0.4f
             text = if (isEnabled) "删除 ${s!!.size} 本" else "删除"
@@ -128,10 +154,33 @@ class ShelfActivity : Activity(), Listening.Listener {
     override fun onResume() { super.onResume(); refresh() }
 
     private fun refresh() {
-        books = store.list()
+        books = store.list().filter { it.kind == kind }
         selected = selected?.let { s -> if (books.isEmpty()) null else books.mapNotNullTo(HashSet()) { b -> b.id.takeIf { it in s } } }
         showSelection()
+        showEmpty()
         adapter.notifyDataSetChanged()
+    }
+
+    /** 上次看的那本，放在最上面一点就能接着看 */
+    private var recent: BookMeta? = null
+    private fun showRecent() {
+        val at = books.firstNotNullOfOrNull { b -> store.progress(b.id)?.let { b to it } }?.takeIf { selected == null }
+        recent = at?.first
+        findViewById<View>(R.id.resume).visibility = if (at == null) View.GONE else View.VISIBLE
+        val (b, p) = at ?: return
+        findViewById<CoverView>(R.id.resume_cover).show(b.title, "", store.cover(b.id))
+        findViewById<TextView>(R.id.resume_title).text = b.title
+        findViewById<TextView>(R.id.resume_info).text = "看到第 ${p.chapter + 1} / ${b.chapters} ${if (b.kind == Kind.COMIC) "话" else "章"} · %.1f%%".format(p.percent * 100)
+        findViewById<ProgressBar>(R.id.resume_bar).progress = (p.percent * 1000).toInt()
+    }
+
+    /** 每个书架空着的时候说的话不一样 */
+    private fun showEmpty() {
+        val novel = kind == Kind.NOVEL
+        findViewById<TextView>(R.id.empty_title).text = if (novel) "还没有小说" else "还没有漫画"
+        findViewById<TextView>(R.id.empty_text).text = if (novel) "从手机里选 TXT 小说，会自动分好章节" else "先在“书源”里导入漫画的书源，再搜漫画名。\n应用不自带书源。"
+        for (id in intArrayOf(R.id.empty_add, R.id.empty_folder)) findViewById<View>(id).visibility = if (novel) View.VISIBLE else View.GONE
+        findViewById<TextView>(R.id.empty_search).text = if (novel) "网上搜书" else "搜漫画"
     }
 
     private val adapter = object : BaseAdapter() {
@@ -141,13 +190,14 @@ class ShelfActivity : Activity(), Listening.Listener {
         override fun getView(i: Int, v: View?, parent: ViewGroup): View {
             val view = v ?: layoutInflater.inflate(R.layout.item_book, parent, false)
             val b = books[i]
-            view.findViewById<CoverView>(R.id.cover).title = b.title
+            view.findViewById<CoverView>(R.id.cover).show(b.title, b.author, store.cover(b.id))
             view.findViewById<TextView>(R.id.title).text = b.title
             view.findViewById<CheckBox>(R.id.check).apply { visibility = if (selected != null) View.VISIBLE else View.GONE; isChecked = b.id in selected.orEmpty() }
             val p = store.progress(b.id)
             view.findViewById<TextView>(R.id.info).text = when {
                 Listening.bookId == b.id -> "正在听"
-                p == null -> "未读 · ${b.chapters}章"
+                p == null -> "未读 · ${b.chapters}${if (b.kind == Kind.COMIC) "话" else "章"}"
+                b.kind == Kind.COMIC -> "看到 ${p.chapter + 1}/${b.chapters} 话"
                 else -> "已读 %.1f%%".format(p.percent * 100)
             }
             return view
@@ -155,7 +205,7 @@ class ShelfActivity : Activity(), Listening.Listener {
     }
 
     private fun bookMenu(b: BookMeta) {
-        val web = if (b.web) arrayOf("更新目录", "缓存后面 100 章") else emptyArray()
+        val web = if (b.web) arrayOf("更新目录", if (b.kind == Kind.COMIC) "缓存后面 $COMICS 话" else "缓存后面 100 章") else emptyArray()
         AlertDialog.Builder(this).setTitle(b.title).setItems(arrayOf("重命名", "删除", "多选") + web) { _, w ->
             if (w == 3) { updateToc(b); return@setItems }
             if (w == 4) { cache(b); return@setItems }
@@ -192,15 +242,21 @@ class ShelfActivity : Activity(), Listening.Listener {
         net.execute {
             val book = store.open(b.id)
             val from = store.progress(b.id)?.chapter ?: 0
-            val range = if (book == null) IntRange.EMPTY else from until minOf(from + 100, book.chapters.size)
+            val range = if (book == null) IntRange.EMPTY else from until minOf(from + if (b.kind == Kind.COMIC) COMICS else 100, book.chapters.size)
             var ok = 0; var bad = 0; var row = 0
             for (i in range) {
                 if (stop || isDestroyed || row >= 5) break // 连续失败说明网站不通，不再继续
-                if (runCatching { book!!.load(i) }.isSuccess) { ok++; row = 0 } else { bad++; row++ }
+                if (runCatching { if (b.kind == Kind.COMIC) keep(book as WebBook, i) { stop || isDestroyed } else book!!.load(i) }.isSuccess) { ok++; row = 0 } else { bad++; row++ }
                 main.post { if (!isDestroyed) busy.setMessage("${i - from + 1}/${range.count()}") }
             }
             main.post { if (!isDestroyed) { busy.dismiss(); toast("已缓存 $ok 章" + if (bad > 0) "，$bad 章失败" else "") } }
         }
+    }
+
+    /** 漫画要把每张图片都存下来。网址过期的重新取一次 */
+    private fun keep(b: WebBook, i: Int, stop: () -> Boolean) {
+        fun all(l: List<String>) = l.forEach { if (stop()) throw InterruptedException(); b.picture(it, true) }
+        try { all(b.pictures(i)) } catch (e: HttpException) { b.forget(i); all(b.pictures(i)) }
     }
 
     private fun confirmDelete(list: List<BookMeta>) {
@@ -444,9 +500,10 @@ class ShelfActivity : Activity(), Listening.Listener {
             main.post {
                 if (isDestroyed) return@post
                 busy.dismiss()
+                if (done.isNotEmpty()) { kind = Kind.NOVEL; prefs.shelf = kind.ordinal }
                 refresh()
                 if (failed.isNotEmpty()) AlertDialog.Builder(this).setTitle("${failed.size} 个文件没有导入").setMessage(failed.joinToString("\n")).setPositiveButton("知道了", null).show()
-                else if (openAfter && done.size == 1) startActivity(ReaderActivity.intent(this, done[0].id))
+                else if (openAfter && done.size == 1) open(done[0])
                 else {
                     val fresh = done.distinctBy { it.id }.filter { it.id !in before }
                     val again = done.size - fresh.size
@@ -466,6 +523,8 @@ class ShelfActivity : Activity(), Listening.Listener {
         const val FILES = 1
         const val FOLDER = 2
         const val ALL_FILES = 3
+        /** 漫画一次缓存多少话；图片大，不能像小说那样一下一百章 */
+        const val COMICS = 20
         val io = Executors.newSingleThreadExecutor()!!
         val net = Executors.newSingleThreadExecutor()!!
     }

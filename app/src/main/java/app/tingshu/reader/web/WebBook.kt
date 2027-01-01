@@ -17,12 +17,12 @@ import java.util.concurrent.Executors
  * 书源里的书。目录存在本地，正文读到哪里下载到哪里并缓存，看过的章节断网也能读。
  * 书源在加入时存了一份在书里，以后删掉书源不影响这本书。
  */
-class WebBook(meta: BookMeta, chapters: List<Chapter>, private val dir: File) : Book(meta, chapters, null) {
+class WebBook(meta: BookMeta, chapters: List<Chapter>, private val dir: File, private val cache: File) : Book(meta, chapters, null) {
     private val web = JSONObject(File(dir, "web.json").readText())
     private val urls = web.getJSONArray("chapters")
     private val vars = web.getJSONObject("vars").let { o -> o.keys().asSequence().associateWith { o.getString(it) } }
     private val client by lazy { SourceClient(BookSource(web.getJSONObject("source"))) }
-    private fun info(i: Int) = mapOf("name" to meta.title, "author" to meta.author, "bookUrl" to bookUrl, "tocUrl" to bookUrl, "origin" to sourceKey, "originName" to sourceName, "intro" to "", "kind" to "", "type" to 0,
+    private fun info(i: Int) = mapOf("name" to meta.title, "author" to meta.author, "bookUrl" to bookUrl, "tocUrl" to bookUrl, "origin" to sourceKey, "originName" to sourceName, "intro" to "", "kind" to "", "type" to (meta.kind.code),
         "durChapterIndex" to i, "durChapterTitle" to chapters.getOrNull(i)?.title.orEmpty(), "totalChapterNum" to chapters.size)
 
     val source: BookSource get() = BookSource(web.getJSONObject("source"))
@@ -54,6 +54,47 @@ class WebBook(meta: BookMeta, chapters: List<Chapter>, private val dir: File) : 
         }
     }
 
+    /** 漫画这一章的每张图片，没有缓存就取一次 */
+    fun pictures(index: Int): List<String> {
+        val f = file(index)
+        synchronized(locks.getOrPut(f.path) { Any() }) {
+            runCatching { f.takeIf { it.exists() }?.readLines()?.filter { it.isNotEmpty() } }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { return it }
+            val c = urls.getJSONArray(index)
+            val l = client.pictures(info(index), vars, WebChapter(chapters[index].title, c.getString(0), c.optInt(1) == 1), url(index + 1))
+            if (!dir.exists()) throw IOException("书已删除")
+            f.parentFile!!.mkdirs()
+            BookStore.replaceFile(f, l.joinToString("\n"))
+            return l
+        }
+    }
+
+    /** 图片网址常常过一阵就失效，这时要重新取这一章 */
+    fun forget(index: Int) { file(index).delete() }
+
+    /** 图片文件。看的时候存在系统可以清理的缓存里；[keep] 是用户要求缓存的，一直留着 */
+    fun picture(url: String, keep: Boolean = false): File {
+        val name = MessageDigest.getInstance("SHA-1").digest(url.toByteArray()).joinToString("") { "%02x".format(it) }
+        val kept = File(File(dir, "pictures"), name)
+        val seen = File(cache, name)
+        synchronized(locks.getOrPut(kept.path) { Any() }) {
+            if (kept.length() > 0) return kept
+            if (seen.length() == 0L) {
+                val b = client.picture(url)
+                if (Pictures.size(b) == null) throw RuleException("图片打不开")
+                if (!dir.exists()) throw IOException("书已删除")
+                seen.parentFile!!.mkdirs()
+                File(seen.path + ".new").let { it.writeBytes(b); if (!it.renameTo(seen)) throw IOException("手机存储空间不足") }
+            }
+            if (!keep) return seen
+            kept.parentFile!!.mkdirs()
+            val t = File(kept.path + ".new")
+            seen.copyTo(t, true)
+            if (!t.renameTo(kept)) throw IOException("手机存储空间不足")
+            seen.delete()
+            return kept
+        }
+    }
+
     private fun format(i: Int, raw: String): ChapterText {
         val title = chapters[i].title
         // 正文里常常又写了一遍章名
@@ -80,6 +121,15 @@ class WebBook(meta: BookMeta, chapters: List<Chapter>, private val dir: File) : 
     companion object {
         /** 朗读时提前缓存的章数，大约够听半小时以上 */
         private const val AHEAD = 5
+        /** 看过的漫画图片，总共留这么多，超过就先删最早的 */
+        private const val ROOM = 600L shl 20
+        private fun caches(context: android.content.Context) = File(context.cacheDir, "comic")
+        fun cache(context: android.content.Context, id: String) = File(caches(context), id)
+        fun trim(context: android.content.Context, room: Long = ROOM) {
+            val all = caches(context).walkBottomUp().filter { it.isFile }.map { Triple(it, it.length(), it.lastModified()) }.sortedByDescending { it.third }.toList()
+            var sum = 0L
+            for ((f, n, _) in all) { sum += n; if (sum > room) f.delete() }
+        }
         private val locks = ConcurrentHashMap<String, Any>()
         private val pool = Executors.newSingleThreadExecutor()
 

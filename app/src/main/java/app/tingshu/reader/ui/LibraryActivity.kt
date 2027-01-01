@@ -122,7 +122,7 @@ class LibraryActivity : Activity() {
         override fun getView(i: Int, v: View?, parent: ViewGroup): View {
             val view = v ?: layoutInflater.inflate(R.layout.item_result, parent, false).apply { for (id in intArrayOf(R.id.latest, R.id.intro, R.id.more)) findViewById<View>(id).visibility = View.GONE }
             val b = items[i]
-            view.findViewById<CoverView>(R.id.cover).title = title(b)
+            view.findViewById<CoverView>(R.id.cover).show(title(b), "", null) { null }
             view.findViewById<TextView>(R.id.name).text = title(b)
             view.findViewById<TextView>(R.id.author).text = b.author.ifEmpty { "作者不详" }
             view.findViewById<TextView>(R.id.count).apply { text = "已在书架"; visibility = if (b.storeKey in have) View.VISIBLE else View.GONE }

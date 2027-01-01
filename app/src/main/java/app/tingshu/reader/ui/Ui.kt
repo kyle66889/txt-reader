@@ -44,6 +44,9 @@ fun Activity.setDarkBars(dark: Boolean) {
     }
 }
 
+/** 按类型用不同的界面打开 */
+fun bookIntent(c: android.content.Context, id: String, kind: app.tingshu.reader.web.Kind): Intent = if (kind == app.tingshu.reader.web.Kind.COMIC) ComicActivity.intent(c, id) else ReaderActivity.intent(c, id)
+
 fun Activity.toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
 
 /** 打开系统的“文字转语音”设置；个别厂商没有这个入口。 */

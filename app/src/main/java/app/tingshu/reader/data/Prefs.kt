@@ -60,6 +60,18 @@ class Prefs private constructor(private val context: Context) {
     var pitch: Float
         get() = p.getFloat("pitch", 1f)
         set(v) = p.edit().putFloat("pitch", v).apply()
+    /** 漫画：怎么翻，和调暗几档 */
+    var comicMode: Int
+        get() = p.getInt("comicMode", 0).coerceIn(0, 2)
+        set(v) = p.edit().putInt("comicMode", v).apply()
+    var comicDim: Int
+        get() = p.getInt("comicDim", 0).coerceIn(0, 2)
+        set(v) = p.edit().putInt("comicDim", v).apply()
+    /** 上次停在哪个书架 */
+    var shelf: Int
+        get() = p.getInt("shelf", 0)
+        set(v) = p.edit().putInt("shelf", v).apply()
+
     /** 中文书和英文书各用各的引擎和声音 */
     val zh = VoiceChoice(p, "", false)
     val en = VoiceChoice(p, ".en", true)

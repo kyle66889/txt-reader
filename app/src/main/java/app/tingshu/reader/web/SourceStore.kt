@@ -14,16 +14,17 @@ import java.util.concurrent.atomic.AtomicInteger
 /** 书源的检测结果 */
 enum class SourceState(val label: String) { UNKNOWN("未检测"), OK("正常"), EMPTY("搜不到书"), DEAD("打不开/太慢") }
 
-class SourceRow(val key: String, val name: String, val group: String, val url: String, val state: SourceState, val note: String, val form: Boolean = false)
+class SourceRow(val key: String, val name: String, val group: String, val url: String, val state: SourceState, val note: String, val form: Boolean = false, val kind: Kind = Kind.NOVEL)
 
 /** 用户导入的书源。应用本身不带任何书源 */
-class SourceStore private constructor(context: Context) : SQLiteOpenHelper(context, "sources.db", null, 3) {
+class SourceStore private constructor(context: Context) : SQLiteOpenHelper(context, "sources.db", null, 4) {
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE source (key TEXT PRIMARY KEY, print TEXT, name TEXT, grp TEXT, url TEXT, updated INTEGER, state INTEGER DEFAULT 0, note TEXT DEFAULT '', json TEXT, fails INTEGER DEFAULT 0, ms INTEGER DEFAULT 0, form INTEGER DEFAULT 0)")
+        db.execSQL("CREATE TABLE source (key TEXT PRIMARY KEY, print TEXT, name TEXT, grp TEXT, url TEXT, updated INTEGER, state INTEGER DEFAULT 0, note TEXT DEFAULT '', json TEXT, fails INTEGER DEFAULT 0, ms INTEGER DEFAULT 0, form INTEGER DEFAULT 0, type INTEGER DEFAULT 0)")
         db.execSQL("CREATE INDEX print ON source(print)")
     }
     override fun onUpgrade(db: SQLiteDatabase, a: Int, b: Int) {
         if (a < 2) for (c in listOf("fails", "ms")) db.execSQL("ALTER TABLE source ADD COLUMN $c INTEGER DEFAULT 0")
+        if (a < 4) db.execSQL("ALTER TABLE source ADD COLUMN type INTEGER DEFAULT 0") // 以前只能导入小说
         if (a < 3) {
             db.execSQL("ALTER TABLE source ADD COLUMN form INTEGER DEFAULT 0")
             val keys = db.rawQuery("SELECT key, json FROM source WHERE json LIKE '%\"loginUi\"%' AND json NOT LIKE '%\"loginUi\":\"\"%'", null).use { c -> ArrayList<String>().also { while (c.moveToNext()) if (runCatching { BookSource(JSONObject(c.getString(1))).hasForm }.getOrDefault(false)) it.add(c.getString(0)) } }
@@ -51,7 +52,7 @@ class SourceStore private constructor(context: Context) : SQLiteOpenHelper(conte
                 val old = have[s.key]
                 if (old != null && s.updated <= old || old == null && s.fingerprint in prints) { same++; continue }
                 db.insertWithOnConflict("source", null, ContentValues().apply {
-                    put("key", s.key); put("print", s.fingerprint); put("name", s.name); put("grp", s.group); put("url", s.url); put("updated", s.updated); put("json", json); put("form", if (s.hasForm) 1 else 0)
+                    put("key", s.key); put("print", s.fingerprint); put("name", s.name); put("grp", s.group); put("url", s.url); put("updated", s.updated); put("json", json); put("form", if (s.hasForm) 1 else 0); put("type", s.kind!!.code)
                 }, SQLiteDatabase.CONFLICT_REPLACE)
                 // 同一批里重复的，留下最新的一份，仍然算重复
                 if (old == null) added.add(s.key) else if (s.key in added || !updated.add(s.key)) same++
@@ -64,14 +65,14 @@ class SourceStore private constructor(context: Context) : SQLiteOpenHelper(conte
         return Imported(added.size, updated.size, same, skipped, relogin.size)
     }
 
-    fun list(): List<SourceRow> = readableDatabase.rawQuery("SELECT key, name, grp, url, state, note, form FROM source ORDER BY rowid", null).use { c ->
-        ArrayList<SourceRow>().also { while (c.moveToNext()) it.add(SourceRow(c.getString(0), c.getString(1), c.getString(2), c.getString(3), SourceState.entries[c.getInt(4)], c.getString(5).orEmpty(), c.getInt(6) == 1)) }
+    fun list(): List<SourceRow> = readableDatabase.rawQuery("SELECT key, name, grp, url, state, note, form, type FROM source ORDER BY rowid", null).use { c ->
+        ArrayList<SourceRow>().also { while (c.moveToNext()) it.add(SourceRow(c.getString(0), c.getString(1), c.getString(2), c.getString(3), SourceState.entries[c.getInt(4)], c.getString(5).orEmpty(), c.getInt(6) == 1, Kind.of(c.getInt(7)) ?: Kind.NOVEL)) }
     }
 
     fun get(key: String): BookSource? = readableDatabase.rawQuery("SELECT json FROM source WHERE key = ?", arrayOf(key)).use { if (it.moveToFirst()) BookSource(JSONObject(it.getString(0))) else null }
 
     /** 搜索时用的书源：检测过打不开的不用；平时响应快的排前面，最近连不上的排最后 */
-    fun searchable(): List<String> = readableDatabase.rawQuery("SELECT key FROM source WHERE state != ${SourceState.DEAD.ordinal} ORDER BY MIN(fails, 3), CASE state WHEN 1 THEN 0 WHEN 0 THEN 1 ELSE 2 END, CASE ms WHEN 0 THEN 3000 ELSE ms END, rowid", null)
+    fun searchable(kind: Kind = Kind.NOVEL): List<String> = readableDatabase.rawQuery("SELECT key FROM source WHERE type = ${kind.code} AND state != ${SourceState.DEAD.ordinal} ORDER BY MIN(fails, 3), CASE state WHEN 1 THEN 0 WHEN 0 THEN 1 ELSE 2 END, CASE ms WHEN 0 THEN 3000 ELSE ms END, rowid", null)
         .use { c -> ArrayList<String>().also { while (c.moveToNext()) it.add(c.getString(0)) } }
 
     /** 连续两次以上连不上的 */

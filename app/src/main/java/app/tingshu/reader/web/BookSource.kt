@@ -11,6 +11,12 @@ import org.jsoup.select.NodeVisitor
 import java.io.IOException
 import java.security.MessageDigest
 
+/** 书架、搜索都按类型分开。[code] 是书源里 bookSourceType 的值 */
+enum class Kind(val code: Int, val label: String) {
+    NOVEL(0, "小说"), COMIC(2, "漫画");
+    companion object { fun of(code: Int) = entries.firstOrNull { it.code == code } }
+}
+
 /** 一个 Legado（3.0 格式）书源 */
 class BookSource(val json: JSONObject) {
     val url: String = json.optString("bookSourceUrl").trim()
@@ -18,6 +24,7 @@ class BookSource(val json: JSONObject) {
     val group: String = json.optString("bookSourceGroup").trim().let { if (it == "null") "" else it }
     val updated: Long = json.optLong("lastUpdateTime")
     val searchUrl: String = json.optString("searchUrl").trim().let { if (it == "null") "" else it }
+    val kind: Kind? = Kind.of(json.optInt("bookSourceType"))
     val base: String get() = url.substringBefore("#").trim()
 
     /** 网址相同就是同一个书源 */
@@ -42,7 +49,7 @@ class BookSource(val json: JSONObject) {
 
     /** 不能用的原因；null 表示可以导入 */
     val unsupported: String? get() = when {
-        json.optInt("bookSourceType") != 0 -> "不是文字小说"
+        kind == null -> "不是小说或漫画"
         url.isEmpty() || !base.startsWith("http", true) -> "没有网址"
         searchUrl.isEmpty() || rules("ruleSearch")["bookList"] == null -> "不支持搜索"
         rules("ruleToc")["chapterList"] == null || rules("ruleContent")["content"] == null -> "缺少目录或正文规则"
@@ -72,9 +79,9 @@ class BookSource(val json: JSONObject) {
     }
 }
 
-data class WebResult(val name: String, val author: String, val bookUrl: String, val intro: String, val latest: String, val kind: String, val source: BookSource, val vars: Map<String, String>)
+data class WebResult(val name: String, val author: String, val bookUrl: String, val intro: String, val latest: String, val kind: String, val source: BookSource, val vars: Map<String, String>, val cover: String = "")
 data class WebChapter(val title: String, val url: String, val vip: Boolean)
-class WebInfo(val name: String, val author: String, val intro: String, val chapters: List<WebChapter>, val vars: Map<String, String>)
+class WebInfo(val name: String, val author: String, val intro: String, val chapters: List<WebChapter>, val vars: Map<String, String>, val cover: String = "")
 
 /** 用一个书源完成搜索、取目录、取正文 */
 class SourceClient internal constructor(val source: BookSource, private val timeout: Int, private val session: LoginSession?, private val fetch: (Request, Int, Boolean) -> Response) {
@@ -168,7 +175,7 @@ class SourceClient internal constructor(val source: BookSource, private val time
             val name = Tidy.name(clean(x.string(rule["name"])))
             if (name.isEmpty() || name.length > 60) return@mapNotNull null
             fun soft(k: String) = runCatching { clean(x.string(rule[k])) }.getOrDefault("") // 次要信息取不到不影响使用
-            WebResult(name, Tidy.author(soft("author")), x.url(rule["bookUrl"]).ifEmpty { r.url }, Tidy.intro(soft("intro"), name), Tidy.latest(soft("lastChapter")), Tidy.kind(soft("kind")), source, own)
+            WebResult(name, Tidy.author(soft("author")), x.url(rule["bookUrl"]).ifEmpty { r.url }, Tidy.intro(soft("intro"), name), Tidy.latest(soft("lastChapter")), Tidy.kind(soft("kind")), source, own, cover(x, rule))
         }
         if (found.isEmpty()) {
             // 只有一个结果时，有些网站直接跳到书的页面
@@ -177,7 +184,7 @@ class SourceClient internal constructor(val source: BookSource, private val time
                 val x = Rules(r.body(), r.url, sc2)
                 val info = source.rules("ruleBookInfo")
                 val name = Tidy.name(clean(x.string(info["name"])))
-                if (name.isNotEmpty()) return listOf(WebResult(name, Tidy.author(clean(x.string(info["author"]))), r.url, Tidy.intro(clean(x.string(info["intro"])), name), "", "", source, vars))
+                if (name.isNotEmpty()) return listOf(WebResult(name, Tidy.author(clean(x.string(info["author"]))), r.url, Tidy.intro(clean(x.string(info["intro"])), name), "", "", source, vars, cover(x, info)))
             }
         }
         return if (reverse) found.reversed() else found
@@ -198,8 +205,11 @@ class SourceClient internal constructor(val source: BookSource, private val time
         val toc = rule["tocUrl"]?.let { x.url(it) }.orEmpty().ifEmpty { bookUrl }
         val chapters = toc(if (toc == bookUrl || toc == r.url) r else load(toc), vars, book + ("tocUrl" to toc))
         if (chapters.isEmpty()) throw RuleException("没有取到目录")
-        return WebInfo(n, author.ifEmpty { Tidy.author(soft("author")) }, soft("intro").ifEmpty { intro }, chapters, vars)
+        return WebInfo(n, author.ifEmpty { Tidy.author(soft("author")) }, soft("intro").ifEmpty { intro }, chapters, vars, cover(x, rule))
     }
+
+    /** 封面只是好看，取不到不影响使用 */
+    private fun cover(x: Rules, rule: Map<String, String>): String = rule["coverUrl"]?.let { r -> runCatching { x.url(r) }.getOrNull() }?.takeIf { it.startsWith("http", true) && it.length < 2000 }.orEmpty()
 
     private fun toc(first: Response, vars: MutableMap<String, String>, book: Map<String, Any?>): List<WebChapter> {
         val rule = source.rules("ruleToc")
@@ -230,7 +240,24 @@ class SourceClient internal constructor(val source: BookSource, private val time
         return ordered.reversed().distinctBy { it.url }.reversed()
     }
 
-    fun content(book: Map<String, Any?>, vars: Map<String, String>, c: WebChapter, next: String?): String {
+    fun content(book: Map<String, Any?>, vars: Map<String, String>, c: WebChapter, next: String?): String = read(book, vars, c, next) { s, _ -> WebText.plain(s) }.also {
+        if (it.isEmpty()) throw RuleException(if (c.vip) "这是付费章节，请到原网站阅读" else "没有取到正文")
+    }
+
+    /** 漫画的一章：每张图片的网址，可能带 ,{选项} */
+    fun pictures(book: Map<String, Any?>, vars: Map<String, String>, c: WebChapter, next: String?): List<String> = read(book, vars, c, next) { s, base -> Pictures.find(s, base).joinToString("\n") }.lines().filter { it.isNotEmpty() }.let { Pictures.find(it.joinToString("\n"), c.url) }.distinct().also {
+        if (it.isEmpty()) throw RuleException(if (c.vip) "这是付费章节，请到原网站看" else "这一章没有取到图片")
+    }
+
+    /** 下载一张图片；[cover] 时是封面。有的书源要用自己的脚本还原图片 */
+    fun picture(url: String, cover: Boolean = false): ByteArray {
+        val r = Request.parse(url, headers).also { it.binary = true }
+        val b = send(Request(r.url, r.method, if (r.headers.keys.any { it.equals("Referer", true) }) r.headers else r.headers + ("Referer" to source.base), r.body, r.charset).also { it.binary = true }).raw ?: ByteArray(0)
+        val code = (if (cover) source.string("coverDecodeJs") else source.rules("ruleContent")["imageDecode"]) ?: return b
+        return Rules("", r.url, scope(extra = mapOf("src" to url))).js(code, b) as? ByteArray ?: b
+    }
+
+    private fun read(book: Map<String, Any?>, vars: Map<String, String>, c: WebChapter, next: String?, tidy: (String, String) -> String): String {
         val rule = source.rules("ruleContent")
         val chapter = mapOf("title" to c.title, "url" to c.url, "index" to (book["durChapterIndex"] ?: 0), "isVip" to c.vip, "bookUrl" to book["bookUrl"])
         val webJs = rule["webJs"]
@@ -247,15 +274,13 @@ class SourceClient internal constructor(val source: BookSource, private val time
             val sc = scope(v, mapOf("src" to r.body(), "book" to book, "chapter" to chapter, "title" to c.title, "nextChapterUrl" to next))
             val x = Rules(r.body(), r.url, sc)
             if (out.isNotEmpty()) out.append('\n')
-            out.append(WebText.plain(x.string(rule["content"])))
+            out.append(tidy(x.string(rule["content"]), r.url))
             rule["nextContentUrl"]?.let { n -> x.urls(n).forEach { if (it != next && it !in seen) queue.add(it) } }
             url = queue.removeFirstOrNull()
         }
         var text = out.toString()
         rule["replaceRegex"]?.let { text = Rules(text, c.url, scope(v, mapOf("src" to text, "book" to book, "chapter" to chapter, "title" to c.title, "nextChapterUrl" to next))).string(if (it.startsWith("##") || it.startsWith("@js:") || it.startsWith("<js>")) it else "##$it") }
-        text = text.trim()
-        if (text.isEmpty()) throw RuleException(if (c.vip) "这是付费章节，请到原网站阅读" else "没有取到正文")
-        return text
+        return text.trim()
     }
 
     private fun direction(rule: String) = if (rule.startsWith("-")) true to rule.drop(1) else false to rule.removePrefix("+")

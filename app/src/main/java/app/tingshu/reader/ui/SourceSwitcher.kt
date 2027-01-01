@@ -43,8 +43,8 @@ class SourceSwitcher(private val a: Activity, private val book: WebBook, private
 
     private fun find() {
         val store = SourceStore.get(a)
-        val keys = store.searchable()
-        if (keys.isEmpty()) { status.text = "还没有导入书源"; return }
+        val keys = store.searchable(book.meta.kind)
+        if (keys.isEmpty()) { status.text = "还没有导入${book.meta.kind.label}的书源"; return }
         again.isEnabled = false
         status.text = "正在找《${book.meta.title}》 0/${keys.size}"
         search = SourceSearch(store, keys, book.meta.title) { list, s ->
@@ -90,7 +90,9 @@ class SourceSwitcher(private val a: Activity, private val book: WebBook, private
                 val c = SourceClient(r.source)
                 val info = c.info(r)
                 val i = Tidy.align(book.chapters.map { it.title }, at, info.chapters.map { it.title })
-                c.content(mapOf("name" to book.meta.title, "author" to book.meta.author, "bookUrl" to r.bookUrl), info.vars, info.chapters[i], info.chapters.getOrNull(i + 1)?.url)
+                val about = mapOf("name" to book.meta.title, "author" to book.meta.author, "bookUrl" to r.bookUrl)
+                val next = info.chapters.getOrNull(i + 1)?.url
+                if (book.meta.kind == Kind.COMIC) c.pictures(about, info.vars, info.chapters[i], next) else c.content(about, info.vars, info.chapters[i], next)
                 info to i
             }
             main.post {

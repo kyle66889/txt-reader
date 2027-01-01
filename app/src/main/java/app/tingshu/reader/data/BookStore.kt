@@ -23,7 +23,8 @@ data class BookMeta(val id: String, val title: String, val chars: Int, val chapt
     /** 网上的书现在用的是哪个书源的哪个网址；换源后和 id 不同 */
     val from: String = "",
     /** en 英文，hant 繁体中文，zh 其他；旧版本导入的书没有记录，打开时补上 */
-    val lang: String = "") {
+    val lang: String = "",
+    val kind: Kind = Kind.NOVEL) {
     val english get() = lang == "en"
 }
 
@@ -68,7 +69,7 @@ class BookStore private constructor(private val context: Context) {
             a.getJSONArray(i).let { Chapter(it.getString(0), it.getInt(1), it.getInt(2), it.getInt(3) == 1) }
         }
         var meta = readMeta(dir)
-        if (meta.web) { Browser.init(context); return WebBook(meta, list, dir) }
+        if (meta.web) { Browser.init(context); return WebBook(meta, list, dir, WebBook.cache(context, id)) }
         val file = File(dir, "text.u16")
         if (meta.lang.isEmpty()) meta = meta.copy(lang = language(middle(file))).also { writeMeta(dir, it) }
         // 逐字转换，字数不变，所以阅读位置在简体和繁体里是同一个
@@ -159,9 +160,10 @@ class BookStore private constructor(private val context: Context) {
         val id = known ?: findWeb(b) ?: if (File(root, from).exists()) hash("$from\n${System.nanoTime()}".toByteArray()) else from
         val dir = File(root, id)
         val old = runCatching { readMeta(dir) }.getOrNull()
-        val meta = BookMeta(id, old?.title ?: info.name.ifEmpty { b.name }, 0, info.chapters.size, old?.added ?: System.currentTimeMillis(), 0, true, info.author.ifEmpty { old?.author.orEmpty() }, from)
+        val meta = BookMeta(id, old?.title ?: info.name.ifEmpty { b.name }, 0, info.chapters.size, old?.added ?: System.currentTimeMillis(), 0, true, info.author.ifEmpty { old?.author.orEmpty() }, from, kind = b.source.kind ?: Kind.NOVEL)
         val out = if (old == null) File(root, id + TMP).apply { deleteRecursively(); mkdirs() } else dir
         write(out, b, info)
+        cover(out, b, info)
         writeMeta(out, meta)
         if (old == null) { dir.deleteRecursively(); if (!out.renameTo(dir)) throw ImportException("保存失败，请检查存储空间") }
         return meta
@@ -173,6 +175,7 @@ class BookStore private constructor(private val context: Context) {
         val meta = runCatching { readMeta(dir) }.getOrNull() ?: throw ImportException("这本书已经删除")
         write(dir, b, info)
         writeMeta(dir, meta.copy(chapters = info.chapters.size, author = meta.author.ifEmpty { info.author }, from = webId(b)))
+        cover(dir, b, info)
         saveProgress(id, chapter, offset, chapter / info.chapters.size.coerceAtLeast(1).toFloat())
     }
 
@@ -181,6 +184,19 @@ class BookStore private constructor(private val context: Context) {
         val arr = JSONArray()
         info.chapters.forEach { arr.put(JSONArray().put(it.title).put(0).put(0).put(1)) }
         replaceFile(File(dir, "chapters.json"), arr.toString())
+    }
+
+    /** 封面图片的位置；没有就按书名画一个 */
+    fun cover(id: String): File = File(File(root, id), "cover")
+
+    /** 下载封面放在书里，断网也看得到。取不到就算了 */
+    private fun cover(dir: File, b: WebResult, info: WebInfo) {
+        val f = File(dir, "cover")
+        if (f.exists()) return
+        for (u in listOf(b.cover, info.cover).filter { it.isNotEmpty() }.distinct()) {
+            val bytes = runCatching { SourceClient(b.source, 6_000).picture(u, true) }.getOrNull() ?: continue
+            if (bytes.size < MAX_COVER && Pictures.size(bytes) != null) { runCatching { File(dir, "cover.new").let { it.writeBytes(bytes); it.renameTo(f) } }; return }
+        }
     }
 
     private fun webId(key: String, url: String) = hash("$key\n$url".toByteArray())
@@ -229,6 +245,7 @@ class BookStore private constructor(private val context: Context) {
 
     fun delete(id: String) {
         File(root, id).deleteRecursively()
+        WebBook.cache(context, id).deleteRecursively()
         progress.edit().remove(id).apply()
         sources.edit().remove(id).apply()
     }
@@ -281,11 +298,11 @@ class BookStore private constructor(private val context: Context) {
     }
 
     private fun readMeta(dir: File) = JSONObject(File(dir, "meta.json").readText()).let {
-        BookMeta(dir.name.removeSuffix(TMP), it.getString("title"), it.getInt("chars"), it.getInt("chapters"), it.getLong("added"), it.optLong("bytes"), it.optBoolean("web"), it.optString("author"), it.optString("from"), it.optString("lang"))
+        BookMeta(dir.name.removeSuffix(TMP), it.getString("title"), it.getInt("chars"), it.getInt("chapters"), it.getLong("added"), it.optLong("bytes"), it.optBoolean("web"), it.optString("author"), it.optString("from"), it.optString("lang"), Kind.of(it.optInt("kind")) ?: Kind.NOVEL)
     }
 
     private fun writeMeta(dir: File, m: BookMeta) = File(dir, "meta.json").writeText(
-        JSONObject().put("title", m.title).put("chars", m.chars).put("chapters", m.chapters).put("added", m.added).put("bytes", m.bytes).put("web", m.web).put("author", m.author).put("from", m.from).put("lang", m.lang).toString()
+        JSONObject().put("title", m.title).put("chars", m.chars).put("chapters", m.chapters).put("added", m.added).put("bytes", m.bytes).put("web", m.web).put("author", m.author).put("from", m.from).put("lang", m.lang).put("kind", m.kind.code).toString()
     )
 
     private fun readAll(input: InputStream): ByteArray {
@@ -306,6 +323,7 @@ class BookStore private constructor(private val context: Context) {
             if (!t.renameTo(f)) { f.delete(); t.renameTo(f) }
         }
 
+        private const val MAX_COVER = 4 shl 20
         private const val SAMPLE = 40_000
         private const val TMP = ".tmp"
         private const val MAX_BYTES = 60 * 1024 * 1024
