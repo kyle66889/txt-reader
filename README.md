@@ -4,7 +4,7 @@ A minimal Android reader for Chinese TXT novels, built around listening, with th
 
 ## Download
 
-**[Download the APK (v1.9)](https://github.com/kyle66889/txt-reader/raw/main/apk/txt-tingshu-1.9.apk)**
+**[Download the APK (v1.9.1)](https://github.com/kyle66889/txt-reader/raw/main/apk/txt-tingshu-1.9.1.apk)**
 
 Requires Android 8.0 or later. Installing over an older version keeps your books and progress. The first time you install it, Android asks you to allow your browser or file manager to install unknown apps.
 
@@ -93,6 +93,7 @@ Web pages are parsed with [jsoup](https://jsoup.org) (MIT). Source scripts run o
 
 ## Changelog
 
+- **1.9.1**: Fixes a crash with the ZipVoice voices when the speed is above normal. All offline voices are clearer when sped up: they no longer swallow words, and the speed now matches the setting. Lines a voice cannot read, such as rows of symbols, are treated as a pause; several in a row used to stop listening.
 - **1.9**: Adds the ZipVoice and 角色声 offline voice packages, seven voices in all. Removes Matcha and frees the space it used; if it was your only offline voice, the app switches back to the system engine. Tapping a voice plays a sample even while listening is paused.
 - **1.8**: Adds the Kokoro offline voice package, with 100 Chinese voices to choose from and listen to in the app. Checking book sources is faster: each source is tried once for at most 8 seconds, and slow ones are listed with the unreachable ones. The Download folder can be scanned for books. Only JSON files are shown when importing sources. Removes the "end of chapter" sleep timer.
 - **1.7**: Supports book sources with their own login or settings form, including image captchas and saved logins.

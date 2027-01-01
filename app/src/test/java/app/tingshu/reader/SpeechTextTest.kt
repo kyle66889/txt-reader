@@ -5,6 +5,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class SpeechTextTest {
+    @Test fun readable() { assertEquals(listOf(true, true, false, false), listOf("嗯", "3", "★※→", "abc").map { SpeechText.readable(it) }) }
+
     @Test fun marks() {
         assertEquals("涨了百分之12.5，不错", SpeechText.marks("涨了12.5%——不错")); assertEquals("30摄氏度", SpeechText.marks("30℃"))
         assertEquals("well-known", SpeechText.marks("well-known"))

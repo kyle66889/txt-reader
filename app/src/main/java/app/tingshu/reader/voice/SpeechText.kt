@@ -2,6 +2,9 @@ package app.tingshu.reader.voice
 
 /** 有的模型会跳过符号和英文，或把数字读成英文。合成之前先改写成它会读的字 */
 object SpeechText {
+    /** 有没有汉字或数字，也就是各个模型都应该读得出来的内容 */
+    fun readable(s: String) = s.any { it in '一'..'鿿' || it.isDigit() }
+
     /** 百分号、℃、破折号 */
     fun marks(s: String) = DASH.replace(PERCENT.replace(s) { "百分之" + it.groupValues[1] }.replace("℃", "摄氏度"), "，")
 

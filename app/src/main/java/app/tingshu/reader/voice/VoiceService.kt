@@ -119,22 +119,39 @@ class VoiceService : TextToSpeechService() {
 
     private fun speak(v: OfflineVoice, who: Speaker?, text: String, speed: Float): GeneratedAudio {
         val tts = load(v.id)
-        return when (v.id) {
-            OfflineVoices.KOKORO -> tts.generate(kokoroText.rewrite(text), who!!.sid, speed)
-            OfflineVoices.ROLES -> tts.generate(SpeechText.letters(SpeechText.marks(text)), who!!.sid, speed)
-            OfflineVoices.ZIPVOICE -> tts.generateWithConfig(SpeechText.numbers(SpeechText.marks(text)), GenerationConfig(
-                speed = speed, referenceAudio = reference(who!!.sid), referenceSampleRate = 24_000, referenceText = REFERENCE, numSteps = 4
-            ))
-            else -> tts.generate(text, who?.sid ?: 0, speed)
+        // 模型自己读得太快会吞字，太慢会读糊，所以超出 own 的部分合成后再变速
+        val own = when (v.id) {
+            OfflineVoices.ZIPVOICE -> speed.coerceIn(0.8f, 2f)
+            OfflineVoices.KOKORO -> speed.coerceIn(0.8f, 1.25f)
+            else -> speed.coerceAtMost(1f)
         }
+        val a = try {
+            when (v.id) {
+                OfflineVoices.KOKORO -> tts.generate(kokoroText.rewrite(text), who!!.sid, own)
+                OfflineVoices.ROLES -> tts.generate(SpeechText.letters(SpeechText.marks(text)), who!!.sid, own)
+                OfflineVoices.ZIPVOICE -> tts.generateWithConfig(SpeechText.numbers(SpeechText.marks(text)), GenerationConfig(
+                    speed = 1f, referenceAudio = reference(who!!.sid, own), referenceSampleRate = 24_000, referenceText = REFERENCE, numSteps = 4
+                ))
+                else -> tts.generate(text, 0, own)
+            }
+        } catch (e: Exception) { if (SpeechText.readable(text)) throw e else null }
+        // 整句都是符号或不会读的英文时，模型什么都不给；当作停顿，不算出错，否则连着几句就会停止听书
+        if (a == null || a.samples.isEmpty() || a.sampleRate <= 0) return GeneratedAudio(FloatArray(0), tts.sampleRate())
+        return GeneratedAudio(Stretch.apply(a.samples, speed / own, a.sampleRate), a.sampleRate)
     }
 
-    /** ZipVoice 照着一小段录音的音色来读。录音也是合成的，不是真人 */
-    private fun reference(sid: Int): FloatArray = references.getOrPut(sid) {
+    /**
+     * ZipVoice 照着一小段录音的音色和快慢来读。录音也是合成的，不是真人。
+     * 语速靠改变录音的快慢实现：合成库自带的 speed 会把录音的长度也算进去，调快后会吞字，遇到短句还会写坏内存而崩溃。
+     */
+    private fun reference(sid: Int, speed: Float): FloatArray {
+        val key = sid to speed
+        reference?.let { if (it.first == key) return it.second }
         val b = assets.open("voices/zipvoice/$sid.pcm").use { it.readBytes() }
-        FloatArray(b.size / 2) { ((b[it * 2 + 1].toInt() shl 8) or (b[it * 2].toInt() and 255)) / 32768f }
+        val x = FloatArray(b.size / 2) { ((b[it * 2 + 1].toInt() shl 8) or (b[it * 2].toInt() and 255)) / 32768f }
+        return Stretch.apply(x, speed, 24_000).also { reference = key to it }
     }
-    private val references = HashMap<Int, FloatArray>()
+    private var reference: Pair<Pair<Int, Float>, FloatArray>? = null
 
     /** ZipVoice 每句的响度不一样，逐句拉平 */
     private fun level(s: FloatArray): Float {
